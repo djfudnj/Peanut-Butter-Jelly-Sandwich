@@ -1,0 +1,525 @@
+/* PB&J Sandwich 공통 스타일
+ *
+ * 정리 순서는 화면(DOM)에서 위 → 아래:
+ *   1. 루트 (#pbj-mods = .pbj-settings.pbj-mods)  변수 / 리셋
+ *   2. 탭 바 (.pbj-tabs > .pbj-tab)
+ *   3. 모듈 카드 머리 (.pbj-mod-head) + 공용 제목·설명·스위치
+ *   4. 모듈 카드 본문 (.pbj-mod-body) 안의 설정 UI 부품
+ *        박스 → 항목 → 제목줄 → 슬라이더 → 옵션 → 묶음/라디오 → 입력칸
+ *   5. 하단 안내 문구 (.pbj-mods-note)
+ *
+ * 순서를 바꾸면 결과가 달라질 수 있는 곳에는 [순서 주의] 표시를 해 뒀음.
+ */
+
+@import url('styles/peanut.css');
+@import url('styles/butter.css');
+@import url('styles/jelly.css');
+@import url('styles/toast.css');
+@import url('styles/crust.css');
+
+
+/* ============================================================
+   1. 루트
+   ============================================================ */
+
+.pbj-settings {
+    --pbj-sp: var(--spacing, 0.25rem);
+    --pbj-line: var(--grey5050a, rgba(128, 128, 128, 0.5));
+    --pbj-radius: var(--radius-lg, 0.5rem);
+    --pbj-accent: var(--SmartThemeQuoteColor, #4a90d9);
+    --pbj-track-off: var(--color-gray-300, #d1d5db);
+    --pbj-thumb: var(--color-white, #fff);
+    --pbj-strong: var(--font-weight-semibold, 600);
+}
+
+/* 테마가 입힌 그림자/필터 제거 (입력창·textarea 제외) */
+.pbj-settings *:not(input):not(textarea) {
+    box-shadow: none !important;
+    text-shadow: none !important;
+    filter: none !important;
+}
+
+.pbj-mods {
+    margin-top: calc(var(--pbj-sp) * 1.5);
+    margin-bottom: calc(var(--pbj-sp) * 3);   /* 서랍 맨 아래 여백: 접혀 있을 때도, 카드가 열렸을 때도 같음 */
+}
+
+
+/* ============================================================
+   2. 탭 바
+   ============================================================ */
+
+/* 테두리 없이 아이콘 위 / 글자 아래로 나란히 */
+.pbj-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 0;
+    margin: calc(var(--pbj-sp) * 2) 0 0;   /* 아래 여백은 카드가 열렸을 때만 .pbj-mod-active 가 가짐 */
+    padding: 0;
+    border: 0;
+    overflow-x: auto;
+}
+
+.pbj-tab {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: calc(var(--pbj-sp) * 0.5);
+    margin: 0;
+    padding: calc(var(--pbj-sp) * 2) var(--pbj-sp);
+    background: none !important;
+    border: 0 !important;
+    border-radius: 0;
+    color: var(--grey50, rgba(128, 128, 128, 0.9));
+    font: inherit;
+    line-height: 1.3;
+    text-align: center;
+    white-space: nowrap;
+    cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
+    transition: color 0.2s ease-in-out;
+}
+
+/* 아이콘: SVG(.pbj-ti)는 글자색을 따라가고, 이모지는 같은 크기 칸 안에 들어감 */
+.pbj-tab-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.4em;
+    height: 1.4em;
+    font-size: 1.2em;
+}
+
+.pbj-tab-icon .pbj-ti {
+    width: 100%;
+    height: 100%;
+}
+
+.pbj-tab-label {
+    font-size: 0.75em;
+}
+
+/* [순서 주의] hover → active : 같은 우선순위라 뒤에 오는 active 가 이김 */
+.pbj-tab:hover {
+    color: var(--SmartThemeBodyColor, inherit);
+}
+
+/* 선택된 탭: 아이콘과 글자가 강조색 */
+.pbj-tab.pbj-tab-active {
+    color: var(--pbj-accent);
+}
+
+/* 꺼진 모듈의 탭은 흐리게 (선택돼 있으면 그대로) */
+.pbj-tab.pbj-tab-off:not(.pbj-tab-active) {
+    opacity: 0.5;
+}
+
+
+/* ============================================================
+   3. 모듈 카드 머리
+   ============================================================ */
+
+/* 카드: 선택된 탭의 것만 보임 */
+.pbj-mod {
+    display: none;
+    padding: 0;
+    border: 0;
+}
+
+.pbj-mod.pbj-mod-active {
+    display: block;
+    margin-top: calc(var(--pbj-sp) * 3);   /* 탭 바와의 간격 (접혀 있을 땐 없음) */
+}
+
+/* 머리: 제목 + 설명 / 오른쪽 스위치.
+   Character Binder 의 "Current target" 박스처럼 왼쪽 강조선 + 옅은 배경의 인용문 스타일.
+   (--black30a 는 SillyTavern 테마 변수라 일부러 fallback 없음) */
+.pbj-mod-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: calc(var(--pbj-sp) * 3);
+    margin-bottom: calc(var(--pbj-sp) * 3);
+    padding: calc(var(--pbj-sp) * 2) calc(var(--pbj-sp) * 3);
+    border-left: 3px solid var(--pbj-accent);
+    border-radius: 0 var(--pbj-radius) var(--pbj-radius) 0;
+    background: var(--black30a);
+}
+
+.pbj-mod-text {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+/* 공용 제목 (머리 / 본문의 그룹 제목) */
+.pbj-head {
+    margin: 0 0 var(--pbj-sp);
+    font-weight: var(--pbj-strong);
+}
+
+/* 공용 설명 문구 (머리 / 본문 / 하단 안내) — [순서 주의] 아래의 .pbj-mod-head .pbj-desc 보다 먼저 */
+.pbj-desc {
+    display: block;
+    margin: 0;
+    opacity: 0.65;
+    line-height: 1.4;
+}
+
+.pbj-mod-head .pbj-head {
+    margin: 0 0 calc(var(--pbj-sp) * 0.5);
+    font-size: 1em;
+}
+
+.pbj-mod-head .pbj-desc {
+    font-size: 0.8em;
+    opacity: 0.7;
+}
+
+/* 공용 스위치: 둥근 트랙 + 동그라미, 켜면 테마 인용문 색
+   (카드 머리의 모듈 on/off 와 본문의 .pbj-opt 옵션 토글이 같이 씀) */
+.pbj-switch {
+    position: relative;
+    flex: 0 0 auto;
+    width: 30px;
+    height: 16px;
+}
+
+.pbj-switch input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+    z-index: 1;
+}
+
+.pbj-slider {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: 9999px;
+    background: var(--pbj-track-off);
+    transition: background 0.3s;
+}
+
+.pbj-slider::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 9999px;
+    background: var(--pbj-thumb);
+    transform: translateY(-50%);
+    transition: transform 0.3s;
+}
+
+.pbj-switch input:checked + .pbj-slider {
+    background: var(--pbj-accent);
+}
+
+.pbj-switch input:checked + .pbj-slider::after {
+    transform: translate(14px, -50%);
+}
+
+.pbj-switch input:focus-visible + .pbj-slider {
+    outline: 1px solid var(--pbj-accent);
+    outline-offset: 1px;
+}
+
+
+/* ============================================================
+   4. 모듈 카드 본문 (모듈이 채우는 설정 UI)
+   ============================================================ */
+
+/* 꺼진 모듈: 본문은 흐리게 (클릭 차단은 plate.js 가 붙이는 inert 가 담당) */
+.pbj-mod.pbj-off .pbj-mod-body {
+    opacity: 0.4;
+}
+
+/* 꺼진 모듈: 머리의 제목/설명만 흐리게 (스위치는 그대로 눌러야 하니까) */
+.pbj-mod.pbj-off .pbj-mod-text {
+    opacity: 0.6;
+}
+
+/* ----- 박스 ----- */
+
+.pbj-box {
+    margin: calc(var(--pbj-sp) * 3) 0;
+    padding: calc(var(--pbj-sp) * 3) calc(var(--pbj-sp) * 3.75);
+    border: 1px solid var(--pbj-line) !important;
+    border-radius: var(--pbj-radius);
+    min-inline-size: 0;
+}
+
+.pbj-settings .pbj-box:first-of-type {
+    margin-top: calc(var(--pbj-sp) * 2.5);
+}
+
+/* 카드 안으로 들어간 모듈 UI: 첫/마지막 박스의 바깥 여백 정리 */
+.pbj-mod-body > .pbj-settings > .pbj-box:first-child {
+    margin-top: 0;
+}
+
+.pbj-mod-body > .pbj-settings > .pbj-box:last-child {
+    margin-bottom: 0;
+}
+
+.pbj-box legend {
+    width: auto;
+    margin: 0;
+    padding: 0 calc(var(--pbj-sp) * 1.5);
+    font-size: 0.85em;
+    opacity: 0.7;
+    border: 0;
+}
+
+.pbj-box legend i {
+    margin-right: calc(var(--pbj-sp) * 1.5);
+}
+
+/* ----- 접이식 박스: 접히면 제목 + 안내 문구만 남김 ----- */
+
+.pbj-toggle {
+    cursor: pointer;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+.pbj-box legend i.pbj-chevron {
+    margin: 0 0 0 calc(var(--pbj-sp) * 1.5);
+    font-size: 0.8em;
+    transition: transform 0.2s;
+}
+
+.pbj-collapsible:not(.pbj-collapsed) .pbj-chevron {
+    transform: rotate(90deg);
+}
+
+.pbj-hint {
+    display: none;
+}
+
+.pbj-collapsible.pbj-collapsed > .pbj-hint {
+    display: block;
+    cursor: pointer;
+}
+
+.pbj-collapsible.pbj-collapsed > *:not(legend):not(.pbj-hint) {
+    display: none;
+}
+
+/* ----- 항목 칸: 칸 사이에 구분선 ----- */
+
+/* 박스 맨 위 설명 (구분선 없이 아래 여백만 아주 살짝)
+   [순서 주의] .pbj-item 과 같은 요소에 붙을 수 있어서 .pbj-item 보다 먼저 둠 (원래 순서 유지) */
+.pbj-intro {
+    padding-bottom: 0;
+}
+
+.pbj-intro + .pbj-item {
+    padding-top: calc(var(--pbj-sp) * 1.5);
+}
+
+.pbj-item {
+    padding: calc(var(--pbj-sp) * 3) 0;
+}
+
+.pbj-item + .pbj-item {
+    border-top: 1px solid var(--pbj-line);
+}
+
+.pbj-box legend + .pbj-item {
+    padding-top: 0;
+}
+
+.pbj-item:last-of-type,
+.pbj-item:last-child {
+    padding-bottom: 0;
+}
+
+/* 비활성 */
+.pbj-item.pbj-disabled {
+    opacity: 0.4;
+    pointer-events: none;
+}
+
+/* ----- 제목 오른쪽에 버튼이 붙는 줄 ----- */
+
+.pbj-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: calc(var(--pbj-sp) * 3);
+}
+
+.pbj-head-btns {
+    display: flex;
+    align-items: center;
+    gap: var(--pbj-sp);
+    flex: 0 0 auto;
+}
+
+.pbj-reset {
+    flex: 0 0 auto;
+    margin: 0;
+    padding: var(--pbj-sp) calc(var(--pbj-sp) * 2);
+    background: none;
+    border: 0;
+    color: inherit;
+    opacity: 0.6;
+    cursor: pointer;
+}
+
+.pbj-reset:hover {
+    opacity: 1;
+}
+
+/* ----- 슬라이더 한 줄: 이름 / 슬라이더 / 값 -----
+   (label 에 걸린 .inline-drawer-content label 규칙을 이기려고 .pbj-settings 를 붙임) */
+
+.pbj-settings .pbj-range {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--pbj-sp) * 3);
+    margin: calc(var(--pbj-sp) * 1.5) 0;
+}
+
+.pbj-range-name {
+    flex: 0 0 auto;
+    min-width: 3.5em;
+}
+
+.pbj-range input[type="range"] {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+}
+
+.pbj-range-val {
+    flex: 0 0 auto;
+    min-width: 4.5em;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.8;
+}
+
+/* ----- 옵션 한 줄: 이름은 왼쪽, 토글은 맨 오른쪽 (토글 모양은 위의 .pbj-switch) ----- */
+
+.pbj-settings .pbj-opt {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: calc(var(--pbj-sp) * 3);
+    margin: 0 0 var(--pbj-sp);
+    cursor: pointer;
+}
+
+.pbj-opt-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-weight: var(--pbj-strong);
+}
+
+/* 컴팩트 박스: 토글 제목을 일반 크기·굵기로 */
+.pbj-compact .pbj-opt-title {
+    font-size: 1em;
+    font-weight: normal;
+}
+
+/* ----- 라디오 그룹 / 의존 옵션 묶음 (상위 토글이 꺼져 있으면 흐리게) ----- */
+
+.pbj-modes {
+    margin-top: calc(var(--pbj-sp) * 3);
+    padding-left: var(--pbj-sp);
+}
+
+.pbj-modes.pbj-disabled {
+    opacity: 0.4;
+    pointer-events: none;
+}
+
+.pbj-settings .pbj-radio {
+    display: flex;
+    align-items: flex-start;
+    gap: calc(var(--pbj-sp) * 2);
+    margin: calc(var(--pbj-sp) * 1.5) 0;
+    cursor: pointer;
+}
+
+.pbj-radio input {
+    margin: 3px 0 0;
+    flex: 0 0 auto;
+}
+
+/* ----- 입력칸 (패널 가이드에 없던 컴포넌트: 같은 톤으로 확장) -----
+   기본은 이름 위 / 입력창 아래, .pbj-field-row 는 이름 왼쪽 / 짧은 입력창 오른쪽 */
+
+.pbj-settings .pbj-field {
+    display: block;
+    margin: calc(var(--pbj-sp) * 1.5) 0;
+}
+
+.pbj-settings .pbj-field-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: calc(var(--pbj-sp) * 3);
+}
+
+.pbj-field-name {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.pbj-settings .pbj-field:not(.pbj-field-row) .pbj-field-name {
+    display: block;
+    margin-bottom: var(--pbj-sp);
+}
+
+.pbj-settings .text_pole {
+    width: 100%;
+    margin: 0;
+    box-sizing: border-box;
+}
+
+.pbj-settings textarea.text_pole {
+    resize: vertical;
+}
+
+.pbj-settings .pbj-field-row .text_pole {
+    flex: 0 0 auto;
+    width: 7em;
+    text-align: right;
+}
+
+/* 묶음 안에서: 첫 입력칸은 위 여백 없이, 설명 다음에 오는 입력칸은 간격을 둠
+   [순서 주의] 위의 .pbj-settings .pbj-field 와 우선순위가 같거나 비슷해서 그보다 뒤에 둠 */
+.pbj-modes > .pbj-field:first-child {
+    margin-top: 0;
+}
+
+.pbj-desc + .pbj-field {
+    margin-top: calc(var(--pbj-sp) * 3);
+}
+
+
+/* ============================================================
+   5. 하단 안내 문구
+   ============================================================ */
+
+/* .pbj-desc 와 같이 붙는 요소라서 우선순위를 올려 둠 (순서와 상관없이 이기도록) */
+.pbj-mods-note.pbj-desc {
+    margin-top: calc(var(--pbj-sp) * 4);
+    text-align: center;
+    font-size: 0.75em;
+    color: var(--grey50, rgba(128, 128, 128, 0.9));
+    opacity: 1;
+}
