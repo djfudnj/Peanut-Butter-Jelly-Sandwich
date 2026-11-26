@@ -1,0 +1,4 @@
+/* Butter - 프리필 전용 스타일 (공통 패널 스타일은 ../style.css 에 있음)
+   style.css 의 @import 가 맨 위에서 불려서, 공통 규칙과 같은 우선순위면 공통 쪽이 이긴다.
+   그래서 이 모듈 안에서만 쓰는 규칙은 #pbj-panel-butter 아래로 범위를 좁혀 쓴다.
+   예) #pbj-panel-butter .pbj-something { ... } */
