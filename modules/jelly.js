@@ -923,11 +923,14 @@ async function refreshUI(force = false, reloadBg = false, only = null) {
         setConnMode(hasProfiles ? (b.connMode ?? 'preset') : 'preset');
     }
     if (want('bg')) {
-        await loadBackgrounds(reloadBg);
-        if (seq !== refreshSeq || getTarget()?.key !== target.key) return;
-        $('#cb_bg_cols').val(s.bgColumns);
-        $('#cb_bg_preload').prop('checked', s.bgPreload);
-        refreshBgUi(b);
+        const bgBox = document.getElementById('cb_box_bg');
+        if (only === 'bg' || reloadBg || (bgBox && !bgBox.classList.contains('cb-collapsed'))) {
+            await loadBackgrounds(reloadBg);
+            if (seq !== refreshSeq || getTarget()?.key !== target.key) return;
+            $('#cb_bg_cols').val(s.bgColumns);
+            $('#cb_bg_preload').prop('checked', s.bgPreload);
+            refreshBgUi(b);
+        }
     }
     if (want('qr')) renderQrList(target, b.qrSets ?? []);
     if (want('css')) renderCssList(b);
@@ -1365,6 +1368,7 @@ function buildUI() {
     });
 
     tab?.addEventListener('click', () => {
+        if (!tab.classList.contains('pbj-tab-active')) return;
         refreshTarget();
         refreshUI(true);
     });
@@ -1507,7 +1511,7 @@ function buildUI() {
             const collapsed = box.classList.toggle('cb-collapsed');
             head.setAttribute('aria-expanded', String(!collapsed));
             if (!collapsed && box.id === 'cb_box_qr') refreshQrStatus(true);
-            if (!collapsed && box.id === 'cb_box_bg') refreshBgPanel();
+            if (!collapsed && box.id === 'cb_box_bg') refreshUI(true, false, 'bg');
         };
         head.addEventListener('click', toggle);
         head.addEventListener('keydown', (e) => activateOnKey(e, toggle));

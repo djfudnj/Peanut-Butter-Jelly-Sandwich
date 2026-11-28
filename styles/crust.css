@@ -1,4 +1,292 @@
-/* Crust 전용 스타일 (공통 패널 스타일은 ../style.css 에 있음)
-   style.css 의 @import 가 맨 위에서 불려서, 공통 규칙과 같은 우선순위면 공통 쪽이 이긴다.
-   그래서 이 모듈 안에서만 쓰는 규칙은 #pbj-panel-crust 아래로 범위를 좁혀 쓴다.
-   예) #pbj-panel-crust .pbj-something { ... } */
+/* Crust - Variables & Injections 관리 전용 스타일 (공통 패널 스타일은 ../style.css 에 있음)
+   팝업(.pbj-cr-popup)에서도 쓰이므로 .pbj-cr-popup 규칙은 최상위에 둔다. */
+
+#pbj-crust-settings .pbj-cr-tabs {
+    display: flex;
+    gap: calc(var(--pbj-sp) * 1.5);
+}
+
+#pbj-crust-settings .pbj-cr-tab {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: calc(var(--pbj-sp) * 1);
+    margin: 0;
+    padding: calc(var(--pbj-sp) * 2) calc(var(--pbj-sp) * 1.5);
+    border: 1px solid var(--pbj-line);
+    border-radius: var(--pbj-radius);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 0.82em;
+    line-height: 1.25;
+    text-align: center;
+    cursor: pointer;
+    opacity: 0.72;
+    transition: opacity 0.15s, border-color 0.15s, background-color 0.15s, transform 0.08s;
+}
+
+#pbj-crust-settings .pbj-cr-tab:hover,
+#pbj-crust-settings .pbj-cr-tab:focus-visible {
+    opacity: 1;
+    background: var(--white30a, rgba(255, 255, 255, 0.08));
+    outline: none;
+}
+
+#pbj-crust-settings .pbj-cr-tab:active {
+    transform: translateY(1px);
+}
+
+#pbj-crust-settings .pbj-cr-tab.pbj-cr-tab-active {
+    opacity: 1;
+    border-color: var(--pbj-accent);
+    background: var(--black30a, rgba(0, 0, 0, 0.25));
+    font-weight: var(--pbj-strong);
+}
+
+#pbj-crust-settings .pbj-cr-tab-top {
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--pbj-sp) * 1.25);
+}
+
+#pbj-crust-settings .pbj-cr-tab.pbj-cr-tab-active .pbj-cr-tab-top i {
+    color: var(--pbj-accent);
+}
+
+#pbj-crust-settings .pbj-cr-tab-label {
+    word-break: keep-all;
+}
+
+#pbj-crust-settings .pbj-cr-count {
+    padding: 0 calc(var(--pbj-sp) * 1.5);
+    border-radius: 9999px;
+    background: var(--black30a, rgba(0, 0, 0, 0.25));
+    font-size: 0.9em;
+    font-weight: normal;
+    opacity: 0.85;
+}
+
+#pbj-crust-settings .pbj-cr-pane[hidden] {
+    display: none;
+}
+
+#pbj-crust-settings .pbj-cr-desc {
+    margin-top: calc(var(--pbj-sp) * 2);
+    font-size: 0.8em;
+}
+
+#pbj-crust-settings .pbj-cr-bar {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--pbj-sp) * 1.5);
+    margin-bottom: calc(var(--pbj-sp) * 2);
+}
+
+#pbj-crust-settings .pbj-cr-search {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+}
+
+#pbj-crust-settings .pbj-cr-btn {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 28px;
+    height: 28px;
+    padding: 0 calc(var(--pbj-sp) * 2);
+    border: 1px solid var(--pbj-line);
+    border-radius: var(--pbj-radius);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 0.85em;
+    cursor: pointer;
+    opacity: 0.8;
+    transition: opacity 0.15s, background-color 0.15s;
+}
+
+#pbj-crust-settings .pbj-cr-btn:hover:not(:disabled),
+#pbj-crust-settings .pbj-cr-btn:focus-visible:not(:disabled) {
+    opacity: 1;
+    background: var(--white30a, rgba(255, 255, 255, 0.12));
+    outline: none;
+}
+
+#pbj-crust-settings .pbj-cr-btn:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+}
+
+#pbj-crust-settings .pbj-cr-btn.pbj-cr-danger:hover:not(:disabled) {
+    color: var(--crimson70a, #e05252);
+    border-color: var(--crimson70a, #e05252);
+}
+
+#pbj-crust-settings .pbj-cr-list {
+    display: flex;
+    flex-direction: column;
+    gap: calc(var(--pbj-sp) * 1.5);
+    max-height: min(60vh, 560px);
+    overflow-y: auto;
+}
+
+#pbj-crust-settings .pbj-cr-empty {
+    padding: calc(var(--pbj-sp) * 2) 0;
+    text-align: center;
+    font-size: 0.85em;
+    opacity: 0.6;
+}
+
+#pbj-crust-settings .pbj-cr-row {
+    display: flex;
+    align-items: flex-start;
+    gap: calc(var(--pbj-sp) * 2);
+    padding: calc(var(--pbj-sp) * 1.75) calc(var(--pbj-sp) * 2.5);
+    border: 1px solid var(--pbj-line);
+    border-radius: var(--pbj-radius);
+    background: var(--black30a, rgba(0, 0, 0, 0.2));
+    /* 화면 밖 행은 렌더 생략 (행이 많을 때 레이아웃/페인트 비용 절감) */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 64px;
+}
+
+#pbj-crust-settings .pbj-cr-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    cursor: pointer;
+}
+
+#pbj-crust-settings .pbj-cr-top {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--pbj-sp) * 1.5);
+    min-width: 0;
+}
+
+#pbj-crust-settings .pbj-cr-key {
+    font-weight: var(--pbj-strong);
+    font-family: monospace;
+    font-size: 0.92em;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+#pbj-crust-settings .pbj-cr-meta {
+    flex: 0 0 auto;
+    padding: 1px calc(var(--pbj-sp) * 1.5);
+    border-radius: 4px;
+    background: var(--black50a, rgba(0, 0, 0, 0.35));
+    font-size: 0.72em;
+    opacity: 0.8;
+    white-space: nowrap;
+}
+
+#pbj-crust-settings .pbj-cr-val {
+    margin-top: 2px;
+    font-size: 0.82em;
+    opacity: 0.68;
+    font-family: monospace;
+    white-space: normal;
+    word-break: break-word;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
+}
+
+#pbj-crust-settings .pbj-cr-actions {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: calc(var(--pbj-sp) * 1);
+}
+
+#pbj-crust-settings .pbj-cr-icon-btn {
+    padding: 4px 5px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 0.85em;
+    cursor: pointer;
+    opacity: 0.55;
+}
+
+#pbj-crust-settings .pbj-cr-icon-btn:hover,
+#pbj-crust-settings .pbj-cr-icon-btn:focus-visible {
+    opacity: 1;
+    outline: none;
+}
+
+#pbj-crust-settings .pbj-cr-icon-btn.pbj-cr-danger:hover {
+    color: var(--crimson70a, #e05252);
+}
+
+/* ===== 편집 / 추가 팝업 ===== */
+.pbj-cr-popup {
+    text-align: left;
+}
+
+.pbj-cr-popup h3 {
+    margin: 0 0 12px;
+    text-align: center;
+}
+
+.pbj-cr-popup .pbj-cr-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.pbj-cr-popup .pbj-cr-label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 0;
+    font-size: 0.9em;
+}
+
+.pbj-cr-popup .pbj-cr-label > span {
+    font-weight: 600;
+    opacity: 0.85;
+}
+
+.pbj-cr-popup .pbj-cr-grid {
+    display: grid;
+    grid-template-columns: 1fr 90px 110px;
+    gap: 8px;
+}
+
+.pbj-cr-popup .pbj-cr-checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+}
+
+.pbj-cr-popup .pbj-cr-checks label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    cursor: pointer;
+    font-size: 0.9em;
+}
+
+.pbj-cr-popup textarea {
+    width: 100%;
+    font-family: monospace;
+    resize: vertical;
+}
+
+.pbj-cr-popup .pbj-cr-err {
+    margin: 0;
+    color: var(--crimson70a, #e05252);
+    font-size: 0.85em;
+}
