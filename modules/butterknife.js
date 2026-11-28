@@ -3,7 +3,7 @@ const interceptors = [];
 
 // 모듈에서 호출: registerInterceptor(async (chat, contextSize, abort, type) => { ... })
 export function registerInterceptor(fn) {
-    interceptors.push(fn);
+    if (!interceptors.includes(fn)) interceptors.push(fn);
 }
 
 export async function runInterceptors(chat, contextSize, abort, type) {

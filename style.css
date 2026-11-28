@@ -25,6 +25,7 @@
 .pbj-settings {
     --pbj-sp: var(--spacing, 0.25rem);
     --pbj-line: var(--grey5050a, rgba(128, 128, 128, 0.5));
+    --pbj-divider: 1px dashed color-mix(in srgb, var(--pbj-line) 80%, transparent);
     --pbj-radius: var(--radius-lg, 0.5rem);
     --pbj-accent: var(--SmartThemeQuoteColor, #4a90d9);
     --pbj-track-off: var(--color-gray-300, #d1d5db);
@@ -333,7 +334,8 @@
 }
 
 .pbj-item + .pbj-item {
-    border-top: 1px solid var(--pbj-line);
+    border-top: 1px dashed var(--pbj-line);
+    border-top: var(--pbj-divider);
 }
 
 .pbj-box legend + .pbj-item {

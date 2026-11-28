@@ -11,7 +11,6 @@ const DEFAULTS = {
     jelly:  { enabled: false }, // 비어 있음
     toast:  { enabled: true },
     crust:  { enabled: false }, // 비어 있음
-    spread: { enabled: true },  // 보조 모듈 (탭/스위치 없음)
 };
 
 // 모듈 이름이 바뀌기 전(v1) 저장값을 새 이름으로 옮긴다.

@@ -1,0 +1,12 @@
+{
+    "display_name": "PB&J Sandwich",
+    "loading_order": 100,
+    "requires": [],
+    "optional": [],
+    "generate_interceptor": "pbjInterceptor",
+    "js": "index.js",
+    "css": "style.css",
+    "author": "nunca",
+    "version": "1.0.0",
+    "homePage": ""
+}

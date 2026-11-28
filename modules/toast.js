@@ -9,26 +9,78 @@ import { getAllSettings, saveSettings } from './settings.js';
 import { registerInterceptor } from './butterknife.js';
 
 const KEY = 'toast';
-const PROMPT_SLOT = 'msg_gap_awareness'; // 예전 단독 확장과 같은 슬롯 이름 유지
+const PROMPT_SLOT = 'msg_gap_awareness';   // 예전 단독 확장과 같은 슬롯 이름 유지
+const REALTIME_SLOT = 'pbj_toast_realtime'; // 리얼타임 현재 시간 프롬프트 슬롯
 
 // setExtensionPrompt에 넘길 값들 (숫자만 있으면 나중에 못 알아봄)
-const IN_CHAT = 1;
+const IN_PROMPT = 0;      // After Main Prompt / Story String
+const IN_CHAT = 1;        // In-chat @ Depth
+const BEFORE_PROMPT = 2;  // Before Main Prompt / Story String
 const ROLE_SYSTEM = 0;
 
 const DEFAULTS = {
+    // 공통 (캐릭터/그룹별 활성화 및 시간대)
     enabled: true,
+    enabledTargets: {},  // { [characterAvatar | "group:<id>"]: true } — 켜 둔 캐릭터/그룹만 저장 (기본 꺼짐)
+    targetTimezones: {}, // { [characterAvatar | "group:<id>"]: "America/New_York" } — 비어 있으면 기기 로컬 시간
+
+    // 1. Message Gap
     gapNotice: true,
-    minGapSec: 60,
-    stamp: true,
-    stampFormat: 'YYYY-MM-DD ddd HH:mm',
-    stampLastN: 0, // 0 = 전부
+    minGapSec: 1800, // 30분
+    minGapUnit: 'min',
+    gapPos: IN_CHAT,
+    gapDepth: 0,
+    gapRole: ROLE_SYSTEM,
     tplUserDelay:
-        "[Notice: {{user}} replied {{gap}} after {{char}}'s last message. Current time: {{now}}]",
+        "[Notice: {{user}} replied {{gap}} after {{char}}'s last message.]",
     tplSelfContinuous:
         "[Notice: {{user}} has NOT replied to {{char}}'s last message. {{gap}} have passed since then. " +
-        "The next message is a consecutive message from {{char}} alone, following {{char}}'s previous message. " +
-        'Current time: {{now}}]',
+        "The next message is a consecutive message from {{char}} alone, following {{char}}'s previous message.]",
+
+    // 2. Real-Time
+    realtime: true,
+    realtimePos: IN_CHAT,
+    realtimeDepth: 4,
+    realtimeRole: ROLE_SYSTEM,
+    realtimeTpl: '[current time: {{time}} {{date}}]',
+
+    // 3. Prompt Timestamps
+    stamp: false,
+    stampFormat: 'YYYY-MM-DD ddd HH:mm',
+    stampLastN: 20, // 0 = 전부
+    stripEchoedStamp: false,
+
+    // 4. Other Settings
+    ignoreSlashCommands: true,
 };
+
+// 자주 쓰는 주요 시간대 (구형 모바일 브라우저 폴백 겸용)
+const COMMON_TIMEZONES = [
+    ['Asia/Seoul', 'Seoul (Asia/Seoul)'],
+    ['Asia/Tokyo', 'Tokyo (Asia/Tokyo)'],
+    ['America/New_York', 'New York (America/New_York)'],
+    ['America/Chicago', 'Chicago (America/Chicago)'],
+    ['America/Denver', 'Denver (America/Denver)'],
+    ['America/Los_Angeles', 'Los Angeles (America/Los_Angeles)'],
+    ['America/Toronto', 'Toronto (America/Toronto)'],
+    ['America/Vancouver', 'Vancouver (America/Vancouver)'],
+    ['Pacific/Honolulu', 'Honolulu (Pacific/Honolulu)'],
+    ['Europe/London', 'London (Europe/London)'],
+    ['Europe/Paris', 'Paris (Europe/Paris)'],
+    ['Europe/Berlin', 'Berlin (Europe/Berlin)'],
+    ['Europe/Rome', 'Rome (Europe/Rome)'],
+    ['Europe/Madrid', 'Madrid (Europe/Madrid)'],
+    ['Europe/Moscow', 'Moscow (Europe/Moscow)'],
+    ['Asia/Shanghai', 'Shanghai / Beijing (Asia/Shanghai)'],
+    ['Asia/Hong_Kong', 'Hong Kong (Asia/Hong_Kong)'],
+    ['Asia/Taipei', 'Taipei (Asia/Taipei)'],
+    ['Asia/Singapore', 'Singapore (Asia/Singapore)'],
+    ['Asia/Bangkok', 'Bangkok (Asia/Bangkok)'],
+    ['Asia/Dubai', 'Dubai (Asia/Dubai)'],
+    ['Australia/Sydney', 'Sydney (Australia/Sydney)'],
+    ['Pacific/Auckland', 'Auckland (Pacific/Auckland)'],
+    ['UTC', 'UTC'],
+];
 
 const ctx = () => SillyTavern.getContext();
 const getMoment = () => SillyTavern.libs?.moment ?? window.moment;
@@ -43,9 +95,148 @@ function getSettings() {
     if (!pantry[KEY]) pantry[KEY] = {};
     const s = pantry[KEY];
     for (const [k, v] of Object.entries(DEFAULTS)) {
-        if (s[k] === undefined) s[k] = v;
+        if (s[k] === undefined) s[k] = typeof v === 'object' && v !== null ? structuredClone(v) : v;
     }
+    if (!s.enabledTargets || typeof s.enabledTargets !== 'object') s.enabledTargets = {};
+    if (!s.targetTimezones || typeof s.targetTimezones !== 'object') s.targetTimezones = {};
     return s;
+}
+
+// 현재 열린 캐릭터 또는 그룹 식별 (Bind a Few More 와 동일한 키 규칙)
+function getTarget() {
+    const c = ctx();
+    if (c.groupId) {
+        const group = c.groups?.find((g) => String(g.id) === String(c.groupId));
+        return { key: `group:${c.groupId}`, name: group?.name ?? `Group ${c.groupId}`, isGroup: true };
+    }
+    if (c.characterId !== undefined && c.characterId !== null) {
+        const ch = c.characters?.[c.characterId];
+        if (ch?.avatar) return { key: ch.avatar, name: ch.name, isGroup: false };
+    }
+    return null;
+}
+
+function isTargetEnabled(target = getTarget()) {
+    return !!target && !!getSettings().enabledTargets[target.key];
+}
+
+function setTargetEnabled(target, on) {
+    if (!target) return;
+    const map = getSettings().enabledTargets;
+    if (on) map[target.key] = true;
+    else delete map[target.key];
+    saveSettings();
+}
+
+function getTargetTzConfig(target = getTarget()) {
+    if (!target) return { enabled: false, tz: '' };
+    const raw = getSettings().targetTimezones[target.key];
+    if (typeof raw === 'string') return { enabled: !!raw, tz: raw };
+    return { enabled: !!raw?.enabled, tz: raw?.tz || '' };
+}
+
+function getTargetTimezone(target = getTarget()) {
+    const cfg = getTargetTzConfig(target);
+    return cfg.enabled ? cfg.tz : '';
+}
+
+function setTargetTzConfig(target, patch) {
+    if (!target) return;
+    const next = { ...getTargetTzConfig(target), ...patch };
+    const map = getSettings().targetTimezones;
+    if (!next.enabled && !next.tz) delete map[target.key];
+    else map[target.key] = next;
+    saveSettings();
+}
+
+
+/* ---------- 1-2. 시간대 변환 (Intl.DateTimeFormat — 써머타임 자동 반영) ---------- */
+
+function getLocalTimezone() {
+    try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    } catch {
+        return 'UTC';
+    }
+}
+
+// 타임존별 DateTimeFormat 인스턴스 캐시 (메시지마다 재생성 방지)
+const zonedFmtCache = new Map();
+function getZonedFormatter(tz) {
+    let fmt = zonedFmtCache.get(tz);
+    if (!fmt) {
+        fmt = new Intl.DateTimeFormat('en-US', {
+            timeZone: tz,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hourCycle: 'h23',
+        });
+        zonedFmtCache.set(tz, fmt);
+    }
+    return fmt;
+}
+
+// Date 객체를 지정한 IANA 타임존의 현지 시각 moment 객체로 변환한다 (써머타임 자동 적용)
+function toZonedMoment(dateOrMoment, tz) {
+    const moment = getMoment();
+    const m = moment.isMoment(dateOrMoment) ? dateOrMoment : moment(dateOrMoment);
+    if (!tz) return m;
+    try {
+        const parts = getZonedFormatter(tz).formatToParts(m.toDate());
+        const get = (type) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+        const hour = get('hour') === 24 ? 0 : get('hour');
+        return moment([get('year'), get('month') - 1, get('day'), hour, get('minute'), get('second')]);
+    } catch {
+        return m;
+    }
+}
+
+// 지정한 타임존의 현재 시각으로 날짜/시간 매크로를 치환한다
+function applyTimezoneMacros(tpl, tz) {
+    const now = new Date();
+    const resolvedTz = tz || getLocalTimezone();
+    let out = tpl.replaceAll('{{timezone}}', resolvedTz);
+    if (!tz) return out;
+
+    const zoned = toZonedMoment(now, tz);
+    const fmt = (opts) => new Intl.DateTimeFormat('en-US', { timeZone: tz, ...opts }).format(now);
+    const vars = {
+        time: fmt({ hour: 'numeric', minute: '2-digit', hour12: true }),
+        date: fmt({ year: 'numeric', month: 'long', day: 'numeric' }),
+        weekday: fmt({ weekday: 'long' }),
+        isotime: zoned.format('HH:mm'),
+        isodate: zoned.format('YYYY-MM-DD'),
+    };
+    for (const [k, v] of Object.entries(vars)) {
+        out = out.replaceAll(`{{${k}}}`, v);
+    }
+    out = out.replace(/\{\{datetimeformat\s+([^}]+)\}\}/gi, (_m, f) => zoned.format(f.trim()));
+    return out;
+}
+
+// 설정 UI 미리보기용 현재 시각 문자열 (써머타임 약어 포함)
+function formatTzPreview(tz) {
+    try {
+        const now = new Date();
+        const targetTz = tz || getLocalTimezone();
+        const text = new Intl.DateTimeFormat('en-US', {
+            timeZone: targetTz,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            weekday: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+            timeZoneName: 'short',
+        }).format(now);
+        return `Current time: ${text}`;
+    } catch {
+        return '';
+    }
 }
 
 // 예전 확장 설정은 티키타카 설정이 아직 없을 때 딱 한 번만 가져온다
@@ -61,9 +252,14 @@ function migrateOldSettings() {
 
 /* ---------- 2. 메시지 시간 읽기 ---------- */
 
-// 숨김(/hide), 시스템, comment, 슬래시 명령어로 만든 메시지는 대화로 안 친다
-const isExcluded = (m) =>
-    !m || m.is_system || m.extra?.type === 'comment' || m.extra?.model === 'slash command';
+// 슬래시 명령어로 만들어진 메시지 (/sendas, /comment, /sys 등)
+const SLASH_MODEL = 'slash command';
+const isSlashMade = (m) =>
+    !!m && !m.is_user && !!m.extra && (m.extra.model === SLASH_MODEL || m.extra.type === 'comment');
+
+// 숨김(/hide), 시스템 메시지는 항상 제외. 슬래시 명령어 메시지는 ignoreSlashCommands 설정을 따른다
+const isExcluded = (m, s = getSettings()) =>
+    !m || m.is_system || (s.ignoreSlashCommands && isSlashMade(m));
 
 // send_date 포맷이 버전마다 달라서 되는 걸 찾을 때까지 차례로 시도
 function getTime(msg) {
@@ -120,29 +316,151 @@ function fillTemplate(tpl, vars) {
 
 /* ---------- 4. 인터셉터 ---------- */
 
-function setNote(text) {
-    ctx().setExtensionPrompt(PROMPT_SLOT, text, IN_CHAT, 0, false, ROLE_SYSTEM);
+function setNote(text, s = getSettings()) {
+    const pos = [BEFORE_PROMPT, IN_PROMPT, IN_CHAT].includes(Number(s.gapPos))
+        ? Number(s.gapPos)
+        : IN_CHAT;
+    const depth = Math.max(0, Number(s.gapDepth) || 0);
+    const role = Number(s.gapRole) || 0;
+    ctx().setExtensionPrompt(PROMPT_SLOT, text, pos, depth, false, role);
 }
 
-// 각 메시지 앞에 [시간] 붙이기. chat은 프롬프트용 사본이라 원본 채팅은 안 바뀐다.
-function addStamps(chat, s) {
+function setRealtime(text, s = getSettings(), tz = '') {
+    const pos = [BEFORE_PROMPT, IN_PROMPT, IN_CHAT].includes(Number(s.realtimePos))
+        ? Number(s.realtimePos)
+        : IN_CHAT;
+    const depth = Math.max(0, Number(s.realtimeDepth) || 0);
+    const role = Number(s.realtimeRole) || 0;
+    const zonedText = text ? applyTimezoneMacros(text, tz) : '';
+    const resolved = zonedText && ctx().substituteParams ? ctx().substituteParams(zonedText) : zonedText;
+    ctx().setExtensionPrompt(REALTIME_SLOT, resolved, pos, depth, false, role);
+}
+
+// 각 메시지 앞에 시간 붙이기. chat은 프롬프트용 사본이라 원본 채팅은 안 바뀐다.
+// (moment.js에서 [...]는 리터럴 이스케프라, 사용자가 대괄호로 감싸 입력한 경우에도 날짜가 정상 치환되게 처리)
+function formatStamp(zoned, fmt) {
+    if (fmt.startsWith('[') && fmt.endsWith(']') && fmt.length > 2) {
+        return `[${zoned.format(fmt.slice(1, -1))}]`;
+    }
+    return zoned.format(fmt);
+}
+
+function addStamps(chat, s, tz = '') {
     const start = s.stampLastN > 0 ? Math.max(0, chat.length - s.stampLastN) : 0;
     for (const msg of chat.slice(start)) {
         if (isExcluded(msg) || typeof msg.mes !== 'string') continue;
         const t = getTime(msg);
-        if (t) msg.mes = `[${t.format(s.stampFormat)}]\n${msg.mes}`;
+        if (t) msg.mes = `${formatStamp(toZonedMoment(t, tz), s.stampFormat)}\n${msg.mes}`;
     }
 }
 
-// 알림이 필요 없으면 '' 반환
-function buildGapNote(chat, s) {
-    const real = chat.filter((m) => !isExcluded(m));
-    const last = real.at(-1);
-    const prev = real.at(-2);
+// moment.js 포맷 문자열을 정규식 패턴으로 변환 (AI가 따라 출력한 타임스탬프 제거용)
+const STAMP_TOKEN_RE = /YYYY|YY|MMMM|MMM|MM|M|DD|D|dddd|ddd|dd|HH|H|hh|h|mm|m|ss|s|A|a|\s+|./g;
+const STAMP_TOKEN_MAP = {
+    YYYY: '\\d{4}',
+    YY: '\\d{2}',
+    MMMM: '[A-Za-z가-힣]+',
+    MMM: '[A-Za-z가-힣]{1,4}\\.?',
+    MM: '(?:0[1-9]|1[0-2])',
+    M: '(?:1[0-2]|[1-9])',
+    DD: '(?:0[1-9]|[12]\\d|3[01])',
+    D: '(?:3[01]|[12]\\d|[1-9])',
+    dddd: '[A-Za-z가-힣]+',
+    ddd: '[A-Za-z가-힣]{1,4}\\.?',
+    dd: '[A-Za-z가-힣]{1,2}',
+    HH: '(?:[01]\\d|2[0-3])',
+    H: '(?:2[0-3]|1\\d|\\d)',
+    hh: '(?:0[1-9]|1[0-2])',
+    h: '(?:1[0-2]|[1-9])',
+    mm: '[0-5]\\d',
+    m: '[0-5]?\\d',
+    ss: '[0-5]\\d',
+    s: '[0-5]?\\d',
+    A: '(?:AM|PM|am|pm|오전|오후)',
+    a: '(?:AM|PM|am|pm|오전|오후)',
+};
+
+function escapeRegex(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+let cachedStampFmt = null;
+let cachedStampRe = null;
+
+function buildStampRegex(fmt) {
+    const trimmed = String(fmt || '').trim();
+    if (!trimmed) return null;
+    if (trimmed === cachedStampFmt) return cachedStampRe;
+
+    const wrapped = trimmed.startsWith('[') && trimmed.endsWith(']') && trimmed.length > 2;
+    const inner = wrapped ? trimmed.slice(1, -1) : trimmed;
+
+    let hasToken = false;
+    const body = inner.replace(STAMP_TOKEN_RE, (tok) => {
+        if (STAMP_TOKEN_MAP[tok]) {
+            hasToken = true;
+            return STAMP_TOKEN_MAP[tok];
+        }
+        if (/^\s+$/.test(tok)) return '[ \\t]+';
+        return escapeRegex(tok);
+    });
+
+    cachedStampFmt = trimmed;
+    if (!hasToken) {
+        cachedStampRe = null;
+        return null;
+    }
+
+    const core = wrapped ? `\\[${body}\\]` : `(?:\\[${body}\\]|${body})`;
+    // 단독 줄이면 줄바꿈까지 제거, 문장 앞/중간이면 뒤따르는 공백까지 깔끔히 제거
+    cachedStampRe = new RegExp(`(?:^[ \\t]*${core}[ \\t]*(?:\\r?\\n|$)|${core}[ \\t]*)`, 'gm');
+    return cachedStampRe;
+}
+
+function stripEchoedStamp(text, fmt) {
+    const re = buildStampRegex(fmt);
+    if (!re) return text;
+    return text.replace(re, '').replace(/^\s*\r?\n/, '');
+}
+
+function onMessageReceived(messageId) {
+    const s = getSettings();
+    if (!isTargetEnabled() || !s.stamp || !s.stripEchoedStamp) return;
+
+    const c = ctx();
+    const msg = c.chat?.[messageId];
+    if (!msg || msg.is_user || isExcluded(msg) || typeof msg.mes !== 'string') return;
+
+    const cleaned = stripEchoedStamp(msg.mes, s.stampFormat);
+    if (cleaned === msg.mes) return;
+
+    msg.mes = cleaned;
+    if (Array.isArray(msg.swipes) && typeof msg.swipe_id === 'number') {
+        msg.swipes[msg.swipe_id] = cleaned;
+    }
+    if (typeof c.updateMessageBlock === 'function' && document.querySelector(`.mes[mesid="${messageId}"]`)) {
+        c.updateMessageBlock(messageId, msg);
+    }
+    c.saveChat?.();
+}
+
+// 알림이 필요 없으면 '' 반환 (뒤에서 유효한 메시지 2개만 찾고 중단 → O(1))
+function buildGapNote(chat, s, tz = '') {
+    let last = null;
+    let prev = null;
+    for (let i = chat.length - 1; i >= 0; i--) {
+        const m = chat[i];
+        if (isExcluded(m, s)) continue;
+        if (!last) last = m;
+        else {
+            prev = m;
+            break;
+        }
+    }
     if (!last) return '';
 
     const now = getMoment()();
-    const vars = { now: now.format('YYYY-MM-DD dddd HH:mm') };
+    const vars = { now: toZonedMoment(now, tz).format('YYYY-MM-DD dddd HH:mm') };
 
     if (last.is_user) {
         // 유저가 늦게 답장: 캐릭터 마지막 메시지 -> 유저 메시지
@@ -167,13 +485,16 @@ function buildGapNote(chat, s) {
 
 async function onGenerate(chat, _contextSize, _abort, type) {
     const s = getSettings();
-    setNote(''); // 이전 알림이 남아있지 않게 항상 먼저 비운다
+    setNote('');     // 이전 알림이 남아있지 않게 항상 먼저 비운다
+    setRealtime(''); // 리얼타임 프롬프트도 먼저 비운다
 
-    if (!s.enabled || !chat?.length) return;
+    if (!isTargetEnabled() || !chat?.length) return;
     if (type === 'quiet' || type === 'impersonate') return;
 
-    if (s.stamp) addStamps(chat, s);
-    if (s.gapNotice) setNote(buildGapNote(chat, s));
+    const tz = getTargetTimezone();
+    if (s.realtime && s.realtimeTpl?.trim()) setRealtime(s.realtimeTpl, s, tz);
+    if (s.stamp) addStamps(chat, s, tz);
+    if (s.gapNotice) setNote(buildGapNote(chat, s, tz), s);
 }
 
 
@@ -183,76 +504,251 @@ async function onGenerate(chat, _contextSize, _abort, type) {
 
 const BOXES_HTML = `
 <fieldset class="pbj-box">
-    <legend><i class="fa-solid fa-hourglass-half"></i>간격 알림</legend>
+    <legend><i class="fa-solid fa-hourglass-half"></i>Message Gap</legend>
     <div class="pbj-item">
-        <label class="pbj-opt" for="pbj_tt_gap">
-            <span class="pbj-opt-title">메시지 간격 알림 주입</span>
-            <span class="pbj-switch"><input type="checkbox" id="pbj_tt_gap"><span class="pbj-slider"></span></span>
-        </label>
-        <small class="pbj-desc">답장이 늦어지면 "얼마나 지났는지"를 알림으로 프롬프트에 넣어요.</small>
-        <div class="pbj-modes" id="pbj_tt_gap_sub">
-            <label class="pbj-field pbj-field-row" for="pbj_tt_min">
-                <span class="pbj-field-name">최소 간격 (초)</span>
-                <input type="number" id="pbj_tt_min" class="text_pole" min="0">
+        <div class="pbj-opt pbj-tt-opt-row">
+            <label class="pbj-opt-main" for="pbj_tt_gap">
+                <span class="pbj-opt-title">Inject message time gap notice</span>
             </label>
-            <small class="pbj-desc">이 시간보다 짧으면 알림을 넣지 않아요.</small>
+            <span class="pbj-head-btns">
+                <button type="button" class="pbj-reset pbj-tt-edit-btn" id="pbj_tt_gap_edit" title="Edit notice templates" aria-label="Edit notice templates" aria-expanded="false">
+                    <i class="fa-solid fa-pencil"></i>
+                </button>
+                <label class="pbj-switch" for="pbj_tt_gap">
+                    <input type="checkbox" id="pbj_tt_gap"><span class="pbj-slider"></span>
+                </label>
+            </span>
+        </div>
+        <small class="pbj-desc">Injects a notice into the prompt showing how much time passed when a reply is delayed.</small>
+        <div class="pbj-modes" id="pbj_tt_gap_sub">
+            <div class="pbj-field pbj-field-row">
+                <label class="pbj-field-name" for="pbj_tt_min">Minimum gap</label>
+                <span class="pbj-tt-gap-input">
+                    <input type="number" id="pbj_tt_min" class="text_pole" min="0" step="any">
+                    <select id="pbj_tt_min_unit" class="text_pole" aria-label="Minimum gap unit">
+                        <option value="sec">sec</option>
+                        <option value="min">min</option>
+                        <option value="hour">hour</option>
+                        <option value="day">day</option>
+                    </select>
+                </span>
+            </div>
+            <small class="pbj-desc">No notice is injected if the gap is shorter than this.</small>
+
+            <div class="pbj-tt-pos-group">
+                <div role="radiogroup" aria-label="Injection position">
+                    <label class="pbj-radio">
+                        <input type="radio" name="pbj_tt_gap_pos" value="2">
+                        <span>Before Main Prompt / Story String</span>
+                    </label>
+                    <label class="pbj-radio">
+                        <input type="radio" name="pbj_tt_gap_pos" value="0">
+                        <span>After Main Prompt / Story String</span>
+                    </label>
+                    <label class="pbj-radio">
+                        <input type="radio" name="pbj_tt_gap_pos" value="1">
+                        <span>In-chat @ Depth</span>
+                    </label>
+                </div>
+
+                <div class="pbj-tt-depth-row" id="pbj_tt_gap_depth_row">
+                    <label class="pbj-tt-inline-field" for="pbj_tt_gap_depth">
+                        <span>Depth</span>
+                        <input type="number" id="pbj_tt_gap_depth" class="text_pole" min="0">
+                    </label>
+                    <label class="pbj-tt-inline-field" for="pbj_tt_gap_role">
+                        <span>as</span>
+                        <select id="pbj_tt_gap_role" class="text_pole">
+                            <option value="0">System</option>
+                            <option value="1">User</option>
+                            <option value="2">Assistant</option>
+                        </select>
+                    </label>
+                </div>
+            </div>
+
+            <div class="pbj-tt-tpl-editor" id="pbj_tt_gap_editor" hidden>
+                <div class="pbj-tt-tpl-group" id="pbj_tt_tpl_user_item">
+                    <div class="pbj-head pbj-head-row">
+                        <span>When you reply late</span>
+                        <span class="pbj-head-btns">
+                            <button type="button" class="pbj-reset pbj-tt-edit-btn" id="pbj_tt_tpl_user_info_btn" title="Show info" aria-label="Show info" aria-expanded="false"><i class="fa-solid fa-circle-info"></i></button>
+                            <button type="button" class="pbj-reset" id="pbj_tt_tpl_user_reset" title="Reset" aria-label="Reset"><i class="fa-solid fa-rotate-left"></i></button>
+                        </span>
+                    </div>
+                    <small class="pbj-desc" id="pbj_tt_tpl_user_info" hidden>Prompt injected when you reply after the minimum gap has passed.</small>
+                    <textarea id="pbj_tt_tpl_user" class="text_pole" rows="3"></textarea>
+                </div>
+                <div class="pbj-tt-tpl-group" id="pbj_tt_tpl_self_item">
+                    <div class="pbj-head pbj-head-row">
+                        <span>When you didn't reply</span>
+                        <span class="pbj-head-btns">
+                            <button type="button" class="pbj-reset pbj-tt-edit-btn" id="pbj_tt_tpl_self_info_btn" title="Show info" aria-label="Show info" aria-expanded="false"><i class="fa-solid fa-circle-info"></i></button>
+                            <button type="button" class="pbj-reset" id="pbj_tt_tpl_self_reset" title="Reset" aria-label="Reset"><i class="fa-solid fa-rotate-left"></i></button>
+                        </span>
+                    </div>
+                    <small class="pbj-desc" id="pbj_tt_tpl_self_info" hidden>Prompt injected when the character sends another message in a row without your reply.</small>
+                    <textarea id="pbj_tt_tpl_self" class="text_pole" rows="4"></textarea>
+                </div>
+                <small class="pbj-desc pbj-tt-vars">
+                    Available variables:
+                    <code>{{gap}}</code> elapsed time ·
+                    <code>{{char}}</code> character name ·
+                    <code>{{user}}</code> your name
+                </small>
+            </div>
         </div>
     </div>
 </fieldset>
 
 <fieldset class="pbj-box">
-    <legend><i class="fa-solid fa-clock"></i>시간 표시</legend>
+    <legend><i class="fa-solid fa-stopwatch"></i>Real-Time</legend>
+    <div class="pbj-item">
+        <div class="pbj-opt pbj-tt-opt-row">
+            <label class="pbj-opt-main" for="pbj_tt_rt">
+                <span class="pbj-opt-title">Inject current time prompt</span>
+            </label>
+            <span class="pbj-head-btns">
+                <button type="button" class="pbj-reset pbj-tt-edit-btn" id="pbj_tt_rt_edit" title="Edit prompt" aria-label="Edit prompt" aria-expanded="false">
+                    <i class="fa-solid fa-pencil"></i>
+                </button>
+                <label class="pbj-switch" for="pbj_tt_rt">
+                    <input type="checkbox" id="pbj_tt_rt"><span class="pbj-slider"></span>
+                </label>
+            </span>
+        </div>
+        <small class="pbj-desc">Injects the current time into the prompt every turn so the AI stays aware of real time.</small>
+
+        <div class="pbj-modes" id="pbj_tt_rt_sub">
+            <div role="radiogroup" aria-label="Injection position">
+                <label class="pbj-radio">
+                    <input type="radio" name="pbj_tt_rt_pos" value="2">
+                    <span>Before Main Prompt / Story String</span>
+                </label>
+                <label class="pbj-radio">
+                    <input type="radio" name="pbj_tt_rt_pos" value="0">
+                    <span>After Main Prompt / Story String</span>
+                </label>
+                <label class="pbj-radio">
+                    <input type="radio" name="pbj_tt_rt_pos" value="1">
+                    <span>In-chat @ Depth</span>
+                </label>
+            </div>
+
+            <div class="pbj-tt-depth-row" id="pbj_tt_rt_depth_row">
+                <label class="pbj-tt-inline-field" for="pbj_tt_rt_depth">
+                    <span>Depth</span>
+                    <input type="number" id="pbj_tt_rt_depth" class="text_pole" min="0">
+                </label>
+                <label class="pbj-tt-inline-field" for="pbj_tt_rt_role">
+                    <span>as</span>
+                    <select id="pbj_tt_rt_role" class="text_pole">
+                        <option value="0">System</option>
+                        <option value="1">User</option>
+                        <option value="2">Assistant</option>
+                    </select>
+                </label>
+            </div>
+
+            <div class="pbj-tt-tpl-editor" id="pbj_tt_rt_editor" hidden>
+                <div class="pbj-head pbj-head-row">
+                    <span>Prompt to inject</span>
+                    <span class="pbj-head-btns">
+                        <button type="button" class="pbj-reset" id="pbj_tt_rt_reset" title="Reset" aria-label="Reset">
+                            <i class="fa-solid fa-rotate-left"></i>
+                        </button>
+                    </span>
+                </div>
+                <textarea id="pbj_tt_rt_tpl" class="text_pole" rows="2"></textarea>
+                <small class="pbj-desc pbj-tt-vars">
+                    Available variables:
+                    <code>{{time}}</code> time ·
+                    <code>{{date}}</code> date ·
+                    <code>{{weekday}}</code> weekday ·
+                    <code>{{isotime}}</code> 24h ·
+                    <code>{{isodate}}</code> YYYY-MM-DD ·
+                    <code>{{timezone}}</code> timezone ·
+                    <code>{{datetimeformat YYYY-MM-DD HH:mm}}</code> custom format
+                </small>
+            </div>
+        </div>
+    </div>
+    <div class="pbj-item" id="pbj_tt_tz_item">
+        <div class="pbj-opt pbj-tt-opt-row">
+            <label class="pbj-opt-main" for="pbj_tt_tz_on">
+                <span class="pbj-opt-title">Use a separate timezone for this character</span>
+            </label>
+            <span class="pbj-head-btns">
+                <button type="button" class="pbj-reset pbj-tt-edit-btn" id="pbj_tt_tz_info_btn" title="Show info" aria-label="Show info" aria-expanded="false">
+                    <i class="fa-solid fa-circle-info"></i>
+                </button>
+                <label class="pbj-switch" for="pbj_tt_tz_on">
+                    <input type="checkbox" id="pbj_tt_tz_on"><span class="pbj-slider"></span>
+                </label>
+            </span>
+        </div>
+        <small class="pbj-desc" id="pbj_tt_tz_info" hidden>When enabled, the selected timezone applies to this character only. DST is handled automatically, and timestamps and Message Gap times adjust to match.</small>
+        <div class="pbj-modes" id="pbj_tt_tz_sub">
+            <label class="pbj-field" for="pbj_tt_tz">
+                <span class="pbj-field-name">Timezone</span>
+                <select id="pbj_tt_tz" class="text_pole"></select>
+            </label>
+            <small class="pbj-desc" id="pbj_tt_tz_preview"></small>
+        </div>
+    </div>
+</fieldset>
+
+<fieldset class="pbj-box">
+    <legend><i class="fa-solid fa-clock"></i>Prompt Timestamps</legend>
     <div class="pbj-item">
         <label class="pbj-opt" for="pbj_tt_stamp">
-            <span class="pbj-opt-title">각 메시지에 시간 표시</span>
+            <span class="pbj-opt-title">Add timestamps to messages</span>
             <span class="pbj-switch"><input type="checkbox" id="pbj_tt_stamp"><span class="pbj-slider"></span></span>
         </label>
-        <small class="pbj-desc">각 메시지 앞에 [날짜 시간]을 붙여 AI에게 보내요. 채팅창과 저장된 메시지는 그대로예요.</small>
+        <small class="pbj-desc">Prepends the date & time to each message sent to the AI. (Alters outgoing prompt only)</small>
         <div class="pbj-modes" id="pbj_tt_stamp_sub">
-            <label class="pbj-field" for="pbj_tt_fmt">
-                <span class="pbj-field-name">시간 형식</span>
+            <div class="pbj-field">
+                <div class="pbj-tt-field-head">
+                    <label class="pbj-field-name" for="pbj_tt_fmt">Date & time format</label>
+                    <button type="button" class="pbj-reset pbj-tt-edit-btn" id="pbj_tt_fmt_info_btn" title="Show info" aria-label="Show info" aria-expanded="false">
+                        <i class="fa-solid fa-circle-info"></i>
+                    </button>
+                </div>
                 <input type="text" id="pbj_tt_fmt" class="text_pole">
-            </label>
-            <small class="pbj-desc">moment.js 형식이에요. 예: YYYY-MM-DD ddd HH:mm</small>
+            </div>
+            <small class="pbj-desc" id="pbj_tt_fmt_info" hidden>Format added before each message. Default looks like <code>2026-11-28 Sat 14:30</code>. (YYYY=year, MM=month, DD=day, ddd=weekday, HH=hour, mm=min)</small>
             <label class="pbj-field pbj-field-row" for="pbj_tt_n">
-                <span class="pbj-field-name">표시할 최근 메시지 수</span>
+                <span class="pbj-field-name">Recent messages to stamp</span>
                 <input type="number" id="pbj_tt_n" class="text_pole" min="0">
             </label>
-            <small class="pbj-desc">0이면 전부 표시해요.</small>
+            <small class="pbj-desc">0 = apply to all messages.</small>
+            <label class="pbj-opt pbj-tt-sub-opt" for="pbj_tt_strip_stamp">
+                <span class="pbj-opt-title">Auto-remove date & time from AI replies</span>
+                <span class="pbj-switch"><input type="checkbox" id="pbj_tt_strip_stamp"><span class="pbj-slider"></span></span>
+            </label>
+            <small class="pbj-desc">Automatically strips matching date & time strings if the AI echoes them in new replies.</small>
         </div>
     </div>
 </fieldset>
 
 <fieldset class="pbj-box pbj-collapsible pbj-collapsed">
     <legend class="pbj-toggle" tabindex="0" role="button" aria-expanded="false">
-        <i class="fa-solid fa-pen-to-square"></i>알림 문구<i class="fa-solid fa-chevron-right pbj-chevron"></i>
+        <i class="fa-solid fa-sliders"></i>Other Settings<i class="fa-solid fa-chevron-right pbj-chevron"></i>
     </legend>
-    <small class="pbj-desc pbj-intro">사용 가능한 변수: {{gap}} {{now}} {{char}} {{user}}</small>
-    <div class="pbj-item" id="pbj_tt_tpl_user_item">
-        <div class="pbj-head pbj-head-row">
-            <span>내가 늦게 답장했을 때</span>
-            <span class="pbj-head-btns">
-                <button type="button" class="pbj-reset" id="pbj_tt_tpl_user_reset" title="Reset" aria-label="Reset"><i class="fa-solid fa-rotate-left"></i></button>
-            </span>
-        </div>
-        <textarea id="pbj_tt_tpl_user" class="text_pole" rows="3"></textarea>
+    <div class="pbj-item">
+        <label class="pbj-opt" for="pbj_tt_ignore_slash">
+            <span class="pbj-opt-title">Ignore slash command messages</span>
+            <span class="pbj-switch"><input type="checkbox" id="pbj_tt_ignore_slash"><span class="pbj-slider"></span></span>
+        </label>
+        <small class="pbj-desc">Excludes messages created by slash commands (e.g. /sendas, /comment, /sys) from Message Gap, timestamps, and auto-removal.</small>
     </div>
-    <div class="pbj-item" id="pbj_tt_tpl_self_item">
-        <div class="pbj-head pbj-head-row">
-            <span>캐릭터가 연속으로 보낼 때</span>
-            <span class="pbj-head-btns">
-                <button type="button" class="pbj-reset" id="pbj_tt_tpl_self_reset" title="Reset" aria-label="Reset"><i class="fa-solid fa-rotate-left"></i></button>
-            </span>
-        </div>
-        <textarea id="pbj_tt_tpl_self" class="text_pole" rows="4"></textarea>
-    </div>
-    <small class="pbj-desc pbj-hint">Click to expand: 알림 문구 템플릿 2개 (늦은 답장 · 연속 메시지).</small>
+    <small class="pbj-desc pbj-hint">Click to expand: slash command message handling.</small>
 </fieldset>`;
 
 // 상위 토글이 꺼지면 하위 칸을 흐리게 + input 도 같이 잠근다 (키보드 조작 방지)
 function setDisabled(box, off) {
     box.classList.toggle('pbj-disabled', off);
-    for (const f of box.querySelectorAll('input, textarea, button')) f.disabled = off;
+    for (const f of box.querySelectorAll('input, textarea, select, button')) f.disabled = off;
 }
 
 function bindPanel(wrap) {
@@ -265,11 +761,23 @@ function bindPanel(wrap) {
     // 켜짐/꺼짐이 바뀌면 의존하는 칸들의 잠금 상태를 다시 맞춘다
     const sync = () => {
         const s = getSettings();
+
+        // 1. Message Gap
+        byId('pbj_tt_gap_edit').disabled = !s.gapNotice;
         setDisabled(byId('pbj_tt_gap_sub'), !s.gapNotice);
-        setDisabled(byId('pbj_tt_stamp_sub'), !s.stamp);
-        for (const id of ['pbj_tt_tpl_user_item', 'pbj_tt_tpl_self_item']) {
-            setDisabled(byId(id), !s.gapNotice);
+        if (s.gapNotice) {
+            setDisabled(byId('pbj_tt_gap_depth_row'), Number(s.gapPos) !== IN_CHAT);
         }
+
+        // 2. Real-Time
+        byId('pbj_tt_rt_edit').disabled = !s.realtime;
+        setDisabled(byId('pbj_tt_rt_sub'), !s.realtime);
+        if (s.realtime) {
+            setDisabled(byId('pbj_tt_rt_depth_row'), Number(s.realtimePos) !== IN_CHAT);
+        }
+
+        // 3. Prompt Timestamps
+        setDisabled(byId('pbj_tt_stamp_sub'), !s.stamp);
     };
 
     const bindCheck = (id, key) => {
@@ -297,15 +805,133 @@ function bindPanel(wrap) {
         });
     };
 
+    // 주입 위치 라디오 + Role 셀렉트 공용 바인딩 (Message Gap / Real-Time)
+    const bindPosRole = (radioName, posKey, roleId, roleKey) => {
+        for (const radio of wrap.querySelectorAll(`input[name="${radioName}"]`)) {
+            radio.checked = Number(radio.value) === Number(getSettings()[posKey]);
+            radio.addEventListener('change', () => {
+                if (!radio.checked) return;
+                store(posKey, Number(radio.value));
+                sync();
+            });
+        }
+        const roleSelect = byId(roleId);
+        roleSelect.value = String(getSettings()[roleKey]);
+        roleSelect.addEventListener('change', () => {
+            store(roleKey, Number(roleSelect.value));
+        });
+    };
+
+    // 연필 / 정보(ⓘ) 버튼: 편집창 및 부연설명 토글
+    const bindEditorToggle = (btnId, editorId, focusId) => {
+        const btn = byId(btnId);
+        const editor = byId(editorId);
+        btn.addEventListener('click', () => {
+            const open = editor.hidden;
+            editor.hidden = !open;
+            btn.setAttribute('aria-expanded', String(open));
+            btn.classList.toggle('pbj-tt-edit-active', open);
+            if (open && focusId) byId(focusId).focus();
+        });
+    };
+
+    /* --- 1. Message Gap --- */
     bindCheck('pbj_tt_gap', 'gapNotice');
-    bindCheck('pbj_tt_stamp', 'stamp');
-    bindValue('pbj_tt_min', 'minGapSec', true);
-    bindValue('pbj_tt_fmt', 'stampFormat');
-    bindValue('pbj_tt_n', 'stampLastN', true);
+    bindEditorToggle('pbj_tt_gap_edit', 'pbj_tt_gap_editor', 'pbj_tt_tpl_user');
+
+    // 최소 간격: 숫자 + 단위(sec/min/hour/day)를 minGapSec(초)로 환산 저장
+    const GAP_UNIT_MULT = { sec: 1, min: 60, hour: 3600, day: 86400 };
+    const minInput = byId('pbj_tt_min');
+    const minUnit = byId('pbj_tt_min_unit');
+    const initUnit = GAP_UNIT_MULT[getSettings().minGapUnit] ? getSettings().minGapUnit : 'sec';
+    minUnit.value = initUnit;
+    minInput.value = Number((getSettings().minGapSec / GAP_UNIT_MULT[initUnit]).toFixed(2));
+
+    const saveMinGap = () => {
+        const mult = GAP_UNIT_MULT[minUnit.value] || 1;
+        const val = Math.max(0, Number(minInput.value) || 0);
+        const s = getSettings();
+        s.minGapUnit = minUnit.value;
+        s.minGapSec = Math.round(val * mult);
+        saveSettings();
+    };
+    minInput.addEventListener('input', saveMinGap);
+    minUnit.addEventListener('change', saveMinGap);
+
+    bindPosRole('pbj_tt_gap_pos', 'gapPos', 'pbj_tt_gap_role', 'gapRole');
+    bindValue('pbj_tt_gap_depth', 'gapDepth', true);
     bindValue('pbj_tt_tpl_user', 'tplUserDelay');
     bindValue('pbj_tt_tpl_self', 'tplSelfContinuous');
     bindReset('pbj_tt_tpl_user_reset', 'pbj_tt_tpl_user', 'tplUserDelay');
     bindReset('pbj_tt_tpl_self_reset', 'pbj_tt_tpl_self', 'tplSelfContinuous');
+    bindEditorToggle('pbj_tt_tpl_user_info_btn', 'pbj_tt_tpl_user_info');
+    bindEditorToggle('pbj_tt_tpl_self_info_btn', 'pbj_tt_tpl_self_info');
+
+    /* --- 2. Real-Time --- */
+    bindCheck('pbj_tt_rt', 'realtime');
+    bindEditorToggle('pbj_tt_rt_edit', 'pbj_tt_rt_editor', 'pbj_tt_rt_tpl');
+    bindPosRole('pbj_tt_rt_pos', 'realtimePos', 'pbj_tt_rt_role', 'realtimeRole');
+    bindValue('pbj_tt_rt_depth', 'realtimeDepth', true);
+    bindValue('pbj_tt_rt_tpl', 'realtimeTpl');
+    bindReset('pbj_tt_rt_reset', 'pbj_tt_rt_tpl', 'realtimeTpl');
+
+    // 타임존 셀렉트 채우기 (주요 시간대만)
+    bindEditorToggle('pbj_tt_tz_info_btn', 'pbj_tt_tz_info');
+    const tzOn = byId('pbj_tt_tz_on');
+    const tzSub = byId('pbj_tt_tz_sub');
+    const tzSelect = byId('pbj_tt_tz');
+    const tzPreview = byId('pbj_tt_tz_preview');
+    const fillTimezones = () => {
+        const frag = document.createDocumentFragment();
+        for (const [tz, label] of COMMON_TIMEZONES) {
+            const opt = document.createElement('option');
+            opt.value = tz;
+            opt.textContent = label;
+            frag.append(opt);
+        }
+        tzSelect.replaceChildren(frag);
+    };
+    fillTimezones();
+
+    const refreshTzUI = (target = getTarget()) => {
+        const cfg = getTargetTzConfig(target);
+        const tz = cfg.tz || COMMON_TIMEZONES[0][0];
+        if (!Array.from(tzSelect.options).some((o) => o.value === tz)) {
+            const extra = document.createElement('option');
+            extra.value = tz;
+            extra.textContent = tz;
+            tzSelect.append(extra);
+        }
+        tzOn.disabled = !target;
+        tzOn.checked = !!target && cfg.enabled;
+        tzSelect.value = tz;
+        setDisabled(tzSub, !target || !cfg.enabled);
+        tzPreview.textContent = formatTzPreview(cfg.enabled ? tz : '');
+    };
+
+    tzOn.addEventListener('change', () => {
+        const target = getTarget();
+        if (!target) return;
+        setTargetTzConfig(target, { enabled: tzOn.checked, tz: tzSelect.value });
+        refreshTzUI(target);
+    });
+
+    tzSelect.addEventListener('change', () => {
+        const target = getTarget();
+        if (!target) return;
+        setTargetTzConfig(target, { tz: tzSelect.value });
+        refreshTzUI(target);
+    });
+
+    /* --- 3. Prompt Timestamps --- */
+    bindCheck('pbj_tt_stamp', 'stamp');
+    bindValue('pbj_tt_fmt', 'stampFormat');
+    bindEditorToggle('pbj_tt_fmt_info_btn', 'pbj_tt_fmt_info');
+    bindValue('pbj_tt_n', 'stampLastN', true);
+    bindCheck('pbj_tt_strip_stamp', 'stripEchoedStamp');
+
+    /* --- 4. Other Settings --- */
+    bindCheck('pbj_tt_ignore_slash', 'ignoreSlashCommands');
 
     // 접이식 박스 (제목/안내문구 클릭 + Enter/Space)
     for (const box of wrap.querySelectorAll('.pbj-collapsible')) {
@@ -323,6 +949,52 @@ function bindPanel(wrap) {
         box.querySelector('.pbj-hint')?.addEventListener('click', toggle);
     }
 
+    /* --- 상단 카드 머리(plate.js) 연결 --- */
+    const card = document.querySelector(`.pbj-mod[data-pbj-card="${KEY}"]`);
+    const tab = document.querySelector(`.pbj-tab[data-pbj-tab="${KEY}"]`);
+    const headTitle = card?.querySelector('.pbj-mod-head .pbj-head');
+    const headDesc = card?.querySelector('.pbj-mod-head .pbj-desc');
+    const headSwitch = card?.querySelector(`input[data-pbj-target="${KEY}"]`);
+    const body = card?.querySelector('.pbj-mod-body');
+
+    const refreshTarget = () => {
+        const target = getTarget();
+        refreshTzUI(target);
+
+        if (!card || !headSwitch) return;
+        const on = isTargetEnabled(target);
+
+        headSwitch.disabled = !target;
+        headSwitch.checked = on;
+        card.classList.toggle('pbj-off', !on);
+        if (body) body.inert = !on;
+        tab?.classList.toggle('pbj-tab-off', !on);
+
+        if (headTitle) {
+            headTitle.textContent = target ? `Toast :: ${target.name}` : 'Toast :: Tikitaka';
+        }
+        if (headDesc) {
+            headDesc.textContent = target
+                ? `Settings for real-time tikitaka (applies to this ${target.isGroup ? 'group' : 'character'} only)`
+                : 'No character selected · Open a chat to toggle';
+        }
+    };
+
+    headSwitch?.addEventListener('change', () => {
+        const target = getTarget();
+        if (!target) return;
+        setTargetEnabled(target, headSwitch.checked);
+        refreshTarget();
+    });
+
+    const c = ctx();
+    const chatChanged = c.eventTypes?.CHAT_CHANGED ?? 'chat_id_changed';
+    const appReady = c.eventTypes?.APP_READY ?? 'app_ready';
+    c.eventSource?.on(chatChanged, refreshTarget);
+    c.eventSource?.on(appReady, refreshTarget);
+    tab?.addEventListener('click', refreshTarget);
+
+    refreshTarget();
     sync();
 }
 
@@ -359,9 +1031,16 @@ function buildPanel() {
 
 /* ---------- 시작 ---------- */
 
+let initialized = false;
+
 export function init() {
+    if (initialized) return;
+    initialized = true;
+
     migrateOldSettings();
-    buildPanel(); // 설정 UI 는 꺼져 있어도 그린다 (꺼진 상태의 흐림/클릭 막기는 plate.js 가 담당)
-    if (!getSettings().enabled) return; // 기능(인터셉터)은 켜져 있을 때만 등록
-    registerInterceptor(onGenerate);
+    buildPanel();
+    registerInterceptor(onGenerate); // 캐릭터별 토글을 새로고침 없이 즉시 반영하려면 인터셉터는 항상 등록
+    const c = ctx();
+    const msgReceived = c.eventTypes?.MESSAGE_RECEIVED ?? 'message_received';
+    c.eventSource?.on(msgReceived, onMessageReceived);
 }

@@ -39,12 +39,16 @@ const MODULES = [
     { key: 'peanut', icon: ICONS.peanut, tab: 'Peanut', title: 'Peanut - 캐릭터 alter',   desc: '캐릭터별 alter 프사 + 디스크립션' },
     { key: 'butter', icon: ICONS.butter, tab: 'Butter', title: 'Butter - 프리필',         desc: '프리필 관리' },
     { key: 'jelly',  icon: ICONS.jelly,  tab: 'Jelly',  title: 'Jelly - 미정',            desc: '아직 비어 있는 모듈' },
-    { key: 'toast',  icon: ICONS.toast,  tab: 'Toast',  title: 'Toast - 티키타카',        desc: '메시지 시간 표시 + 답장 간격 알림' },
+    { key: 'toast',  icon: ICONS.toast,  tab: 'Toast',  title: 'Toast :: Tikitaka',       desc: 'Settings for real-time tikitaka (applies to this character only)', perTarget: true },
     { key: 'crust',  icon: ICONS.crust,  tab: 'Crust',  title: 'Crust - 미정',            desc: '아직 정해지지 않은 모듈' },
 ];
 
 // 하단 안내 문구: 지금 보고 있는 모듈 이름을 넣는다 (카테고리 스위치에만 해당하는 안내)
-const noteText = (key) => `${MODULES.find(m => m.key === key)?.tab ?? 'Module'} activation changes take effect after a refresh.`;
+const noteText = (key) => {
+    const mod = MODULES.find(m => m.key === key);
+    if (mod?.perTarget) return `${mod.tab} is toggled per character and takes effect immediately.`;
+    return `${mod?.tab ?? 'Module'} activation changes take effect after a refresh.`;
+};
 
 // 선택된 탭 글자색: 테마 강조색 밝기에 따라 흰색/검정 (Tavern Helper 의 getSmartThemeQuoteTextColor 와 같은 역할)
 function applyOnAccent(root) {
@@ -71,10 +75,10 @@ export async function servePlate() {
     if (document.getElementById('pbj-mods')) return;
 
     const pantry = getAllSettings();
-    let active = null; // 처음엔 아무 탭도 선택 안 됨 → 카드 전부 숨김
+    let active = MODULES[0]?.key ?? null; // 기본적으로 첫 번째 탭을 펼쳐 둔다
 
     const tabs = MODULES.map(m => {
-        const on = !!pantry[m.key]?.enabled;
+        const on = m.perTarget ? false : !!pantry[m.key]?.enabled;
         return `
         <button type="button" role="tab" class="pbj-tab${m.key === active ? ' pbj-tab-active' : ''}${on ? '' : ' pbj-tab-off'}"
                 data-pbj-tab="${m.key}" aria-selected="${m.key === active}">
@@ -83,11 +87,12 @@ export async function servePlate() {
     }).join('');
 
     const cards = MODULES.map(m => {
-        const on = !!pantry[m.key]?.enabled;
+        const on = m.perTarget ? false : !!pantry[m.key]?.enabled;
         // 켜진 모듈은 자기 init()에서 이 자리를 자기 설정 UI로 바꿔 넣음
         const placeholder = on
             ? '아직 설정이 없어요.'
             : '꺼져 있어요. 스위치를 켜고 새로고침하면 설정이 나타나요.';
+        const inputAttr = m.perTarget ? `data-pbj-target="${m.key}"` : `data-pbj="${m.key}"`;
         return `
         <div class="pbj-mod${m.key === active ? ' pbj-mod-active' : ''}${on ? '' : ' pbj-off'}" data-pbj-card="${m.key}" role="tabpanel">
             <div class="pbj-mod-head">
@@ -96,7 +101,7 @@ export async function servePlate() {
                     <small class="pbj-desc">${m.desc}</small>
                 </div>
                 <label class="pbj-switch" title="사용 on/off">
-                    <input type="checkbox" data-pbj="${m.key}"${on ? ' checked' : ''}>
+                    <input type="checkbox" ${inputAttr}${on ? ' checked' : ''}>
                     <span class="pbj-slider"></span>
                 </label>
             </div>
@@ -116,7 +121,7 @@ export async function servePlate() {
             <div class="pbj-settings pbj-mods" id="pbj-mods">
                 <div class="pbj-tabs" role="tablist">${tabs}</div>
                 ${cards}
-                <small class="pbj-desc pbj-mods-note" id="pbj-mods-note" style="display:none"></small>
+                <small class="pbj-desc pbj-mods-note" id="pbj-mods-note"${active ? '' : ' style="display:none"'}>${active ? noteText(active) : ''}</small>
             </div>
         </div>
     </div>`);
