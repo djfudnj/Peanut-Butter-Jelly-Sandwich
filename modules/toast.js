@@ -20,8 +20,7 @@ const ROLE_SYSTEM = 0;
 
 const DEFAULTS = {
     // 공통 (캐릭터/그룹별 활성화 및 시간대)
-    enabled: true,
-    enabledTargets: {},  // { [characterAvatar | "group:<id>"]: true } — 켜 둔 캐릭터/그룹만 저장 (기본 꺼짐)
+    enabledTargets: {},  // { [characterAvatar | "group:<id>"]: true | false }
     targetTimezones: {}, // { [characterAvatar | "group:<id>"]: "America/New_York" } — 비어 있으면 기기 로컬 시간
 
     // 1. Message Gap
@@ -51,6 +50,8 @@ const DEFAULTS = {
     stripEchoedStamp: false,
 
     // 4. Other Settings
+    defaultEnabled: false,      // 따로 껐켰 설정 안 한 캐릭터의 기본값 (기본 꺼짐)
+    defaultEnabledGroup: false, // 따로 껐켰 설정 안 한 그룹의 기본값 (기본 꺼짐)
     ignoreSlashCommands: true,
 };
 
@@ -95,7 +96,7 @@ function getSettings() {
     if (!pantry[KEY]) pantry[KEY] = {};
     const s = pantry[KEY];
     for (const [k, v] of Object.entries(DEFAULTS)) {
-        if (s[k] === undefined) s[k] = typeof v === 'object' && v !== null ? structuredClone(v) : v;
+        if (s[k] === undefined) s[k] = typeof v === 'object' && v !== null ? JSON.parse(JSON.stringify(v)) : v; // structuredClone 은 구형 Safari 에 없음
     }
     if (!s.enabledTargets || typeof s.enabledTargets !== 'object') s.enabledTargets = {};
     if (!s.targetTimezones || typeof s.targetTimezones !== 'object') s.targetTimezones = {};
@@ -117,14 +118,16 @@ function getTarget() {
 }
 
 function isTargetEnabled(target = getTarget()) {
-    return !!target && !!getSettings().enabledTargets[target.key];
+    if (!target) return false;
+    const s = getSettings();
+    const val = s.enabledTargets[target.key];
+    if (val !== undefined) return !!val;
+    return target.isGroup ? !!s.defaultEnabledGroup : !!s.defaultEnabled;
 }
 
 function setTargetEnabled(target, on) {
     if (!target) return;
-    const map = getSettings().enabledTargets;
-    if (on) map[target.key] = true;
-    else delete map[target.key];
+    getSettings().enabledTargets[target.key] = !!on;
     saveSettings();
 }
 
@@ -173,7 +176,7 @@ function getZonedFormatter(tz) {
             hour: '2-digit',
             minute: '2-digit',
             second: '2-digit',
-            hourCycle: 'h23',
+            hour12: false, // hourCycle 미지원 구형 엔진 대비 (자정이 24로 나오면 아래에서 0으로 보정)
         });
         zonedFmtCache.set(tz, fmt);
     }
@@ -189,63 +192,82 @@ function toZonedMoment(dateOrMoment, tz) {
         const parts = getZonedFormatter(tz).formatToParts(m.toDate());
         const get = (type) => Number(parts.find((p) => p.type === type)?.value ?? 0);
         const hour = get('hour') === 24 ? 0 : get('hour');
-        return moment([get('year'), get('month') - 1, get('day'), hour, get('minute'), get('second')]);
+        // UTC 로 만들어야 기기 로컬 시간대의 써머타임 공백에 걸려 1시간 밀리는 일이 없다 (format 전용 값)
+        return moment.utc([get('year'), get('month') - 1, get('day'), hour, get('minute'), get('second')]);
     } catch {
         return m;
     }
 }
 
-// 지정한 타임존의 현재 시각으로 날짜/시간 매크로를 치환한다
-function applyTimezoneMacros(tpl, tz) {
-    const now = new Date();
-    const resolvedTz = tz || getLocalTimezone();
-    let out = tpl.replaceAll('{{timezone}}', resolvedTz);
-    if (!tz) return out;
-
-    const zoned = toZonedMoment(now, tz);
-    const fmt = (opts) => new Intl.DateTimeFormat('en-US', { timeZone: tz, ...opts }).format(now);
-    const vars = {
-        time: fmt({ hour: 'numeric', minute: '2-digit', hour12: true }),
-        date: fmt({ year: 'numeric', month: 'long', day: 'numeric' }),
-        weekday: fmt({ weekday: 'long' }),
-        isotime: zoned.format('HH:mm'),
-        isodate: zoned.format('YYYY-MM-DD'),
-    };
-    for (const [k, v] of Object.entries(vars)) {
-        out = out.replaceAll(`{{${k}}}`, v);
+// 옵션 조합별 Intl.DateTimeFormat 캐시 (생성 비용이 커서 tz+옵션마다 한 번만 만든다)
+const optFmtCache = new Map();
+function formatWithTz(tz, opts, date) {
+    const key = `${tz}|${JSON.stringify(opts)}`;
+    let fmt = optFmtCache.get(key);
+    if (!fmt) {
+        fmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, ...opts });
+        optFmtCache.set(key, fmt);
     }
-    out = out.replace(/\{\{datetimeformat\s+([^}]+)\}\}/gi, (_m, f) => zoned.format(f.trim()));
-    return out;
+    return fmt.format(date);
+}
+
+// 지정한 타임존의 현재 시각으로 날짜/시간 매크로를 치환한다
+// (잘못된 tz 여도 던지지 않고 기기 시간대로 되돌려, 생성이 막히지 않게 한다)
+function applyTimezoneMacros(tpl, tz) {
+    const localTz = getLocalTimezone();
+    if (!tz) return tpl.replaceAll('{{timezone}}', localTz);
+
+    try {
+        const now = new Date();
+        const zoned = toZonedMoment(now, tz);
+        const vars = {
+            timezone: tz,
+            time: formatWithTz(tz, { hour: 'numeric', minute: '2-digit', hour12: true }, now),
+            date: formatWithTz(tz, { year: 'numeric', month: 'long', day: 'numeric' }, now),
+            weekday: formatWithTz(tz, { weekday: 'long' }, now),
+            isotime: zoned.format('HH:mm'),
+            isodate: zoned.format('YYYY-MM-DD'),
+        };
+        let out = tpl;
+        for (const [k, v] of Object.entries(vars)) {
+            out = out.replaceAll(`{{${k}}}`, v);
+        }
+        return out.replace(/\{\{datetimeformat\s+([^}]+)\}\}/gi, (_m, f) => zoned.format(f.trim()));
+    } catch {
+        return tpl.replaceAll('{{timezone}}', localTz);
+    }
 }
 
 // 설정 UI 미리보기용 현재 시각 문자열 (써머타임 약어 포함)
 function formatTzPreview(tz) {
     try {
-        const now = new Date();
-        const targetTz = tz || getLocalTimezone();
-        const text = new Intl.DateTimeFormat('en-US', {
-            timeZone: targetTz,
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-            weekday: 'short',
-            hour: '2-digit',
-            minute: '2-digit',
-            timeZoneName: 'short',
-        }).format(now);
+        const text = formatWithTz(
+            tz || getLocalTimezone(),
+            {
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                weekday: 'short',
+                hour: '2-digit',
+                minute: '2-digit',
+                timeZoneName: 'short',
+            },
+            new Date(),
+        );
         return `Current time: ${text}`;
     } catch {
         return '';
     }
 }
 
-// 예전 확장 설정은 티키타카 설정이 아직 없을 때 딱 한 번만 가져온다
+// 예전 확장 설정은 토스트 설정이 아직 채워지기 전 딱 한 번만 가져온다
+// (settings.js 의 loadSettings() 가 먼저 { enabled: true } 를 넣어 두므로 gapNotice 키 존재 여부로 판별)
 function migrateOldSettings() {
     const pantry = getAllSettings();
-    if (pantry[KEY]) return;
+    if (pantry[KEY]?.gapNotice !== undefined) return;
     const old = ctx().extensionSettings?.[PROMPT_SLOT];
-    if (!old) return;
-    pantry[KEY] = { ...old };
+    if (!old || typeof old !== 'object') return;
+    pantry[KEY] = { ...pantry[KEY], ...JSON.parse(JSON.stringify(old)) };
     saveSettings();
 }
 
@@ -261,28 +283,49 @@ const isSlashMade = (m) =>
 const isExcluded = (m, s = getSettings()) =>
     !m || m.is_system || (s.ignoreSlashCommands && isSlashMade(m));
 
-// send_date 포맷이 버전마다 달라서 되는 걸 찾을 때까지 차례로 시도
-function getTime(msg) {
-    const raw = msg?.send_date;
-    if (!raw) return null;
+// send_date 파싱 결과 캐시 (원문 -> epoch ms | null). 같은 메시지를 매 생성마다 다시 파싱하지 않는다.
+const timeCache = new Map();
+
+// 확실한 형식부터 엄격하게 시도하고, 관대한 new Date() 는 맨 마지막에 둔다
+// (먼저 두면 알 수 없는 문자열이 엉뚱한 시각으로 '유효하게' 읽힐 수 있음)
+function parseSendDate(raw) {
     const moment = getMoment();
+    if (typeof raw === 'number') {
+        const t = moment(raw);
+        return t.isValid() ? t : null;
+    }
+    const str = String(raw);
+
+    // 구버전: "2024-1-1 @12h 30m 15s 123ms"
+    const legacy = str.match(/(\d{4})-(\d+)-(\d+) @(\d+)h (\d+)m (\d+)s/);
+    if (legacy) {
+        const t = moment([+legacy[1], +legacy[2] - 1, +legacy[3], +legacy[4], +legacy[5], +legacy[6]]);
+        if (t.isValid()) return t;
+    }
 
     const attempts = [
-        () => moment(raw),
-        () => moment(new Date(raw)),
-        () => {
-            // 구버전: "2024-1-1 @12h 30m 15s 123ms"
-            const m = String(raw).match(/(\d{4})-(\d+)-(\d+) @(\d+)h (\d+)m (\d+)s/);
-            return m && moment([+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]]);
-        },
-        () => moment(raw, 'LL LT'), // "January 1, 2024 12:30pm"
+        () => moment(str, moment.ISO_8601, true),
+        () => moment(str, 'LL LT'), // "January 1, 2024 12:30pm"
+        () => moment(new Date(str)),
     ];
-
     for (const attempt of attempts) {
         const t = attempt();
         if (t?.isValid()) return t;
     }
     return null;
+}
+
+function getTime(msg) {
+    const raw = msg?.send_date;
+    if (!raw) return null;
+    let ms = timeCache.get(raw);
+    if (ms === undefined) {
+        const t = parseSendDate(raw);
+        ms = t ? t.valueOf() : null;
+        if (timeCache.size >= 5000) timeCache.clear();
+        timeCache.set(raw, ms);
+    }
+    return ms === null ? null : getMoment()(ms);
 }
 
 
@@ -310,30 +353,36 @@ function fillTemplate(tpl, vars) {
     for (const [k, v] of Object.entries(vars)) {
         out = out.replaceAll(`{{${k}}}`, v);
     }
-    return ctx().substituteParams ? ctx().substituteParams(out) : out;
+    const c = ctx();
+    return c.substituteParams ? c.substituteParams(out) : out;
 }
 
 
 /* ---------- 4. 인터셉터 ---------- */
 
+const VALID_POS = [BEFORE_PROMPT, IN_PROMPT, IN_CHAT];
+
+// 위치/Depth/Role 설정값을 검증해 setExtensionPrompt 인자로 만든다 (Message Gap / Real-Time 공용)
+function slotParams(s, posKey, depthKey, roleKey) {
+    const pos = VALID_POS.includes(Number(s[posKey])) ? Number(s[posKey]) : IN_CHAT;
+    return {
+        pos,
+        depth: Math.max(0, Number(s[depthKey]) || 0),
+        role: Number(s[roleKey]) || 0,
+    };
+}
+
 function setNote(text, s = getSettings()) {
-    const pos = [BEFORE_PROMPT, IN_PROMPT, IN_CHAT].includes(Number(s.gapPos))
-        ? Number(s.gapPos)
-        : IN_CHAT;
-    const depth = Math.max(0, Number(s.gapDepth) || 0);
-    const role = Number(s.gapRole) || 0;
+    const { pos, depth, role } = slotParams(s, 'gapPos', 'gapDepth', 'gapRole');
     ctx().setExtensionPrompt(PROMPT_SLOT, text, pos, depth, false, role);
 }
 
 function setRealtime(text, s = getSettings(), tz = '') {
-    const pos = [BEFORE_PROMPT, IN_PROMPT, IN_CHAT].includes(Number(s.realtimePos))
-        ? Number(s.realtimePos)
-        : IN_CHAT;
-    const depth = Math.max(0, Number(s.realtimeDepth) || 0);
-    const role = Number(s.realtimeRole) || 0;
+    const c = ctx();
+    const { pos, depth, role } = slotParams(s, 'realtimePos', 'realtimeDepth', 'realtimeRole');
     const zonedText = text ? applyTimezoneMacros(text, tz) : '';
-    const resolved = zonedText && ctx().substituteParams ? ctx().substituteParams(zonedText) : zonedText;
-    ctx().setExtensionPrompt(REALTIME_SLOT, resolved, pos, depth, false, role);
+    const resolved = zonedText && c.substituteParams ? c.substituteParams(zonedText) : zonedText;
+    c.setExtensionPrompt(REALTIME_SLOT, resolved, pos, depth, false, role);
 }
 
 // 각 메시지 앞에 시간 붙이기. chat은 프롬프트용 사본이라 원본 채팅은 안 바뀐다.
@@ -345,17 +394,45 @@ function formatStamp(zoned, fmt) {
     return zoned.format(fmt);
 }
 
-function addStamps(chat, s, tz = '') {
-    const start = s.stampLastN > 0 ? Math.max(0, chat.length - s.stampLastN) : 0;
-    for (const msg of chat.slice(start)) {
-        if (isExcluded(msg) || typeof msg.mes !== 'string') continue;
+// 스탬프 문자열 캐시 (send_date -> 완성된 문자열). 과거 메시지의 시각은 안 바뀌니
+// tz/포맷이 그대로면 매 생성마다 다시 계산할 필요가 없다.
+const stampCache = new Map();
+let stampCacheKey = '';
+
+function getStampText(msg, tz, fmt) {
+    const raw = msg.send_date;
+    if (!raw) return '';
+    const key = `${tz}|${fmt}`;
+    if (key !== stampCacheKey) {
+        stampCache.clear();
+        stampCacheKey = key;
+    }
+    let text = stampCache.get(raw);
+    if (text === undefined) {
         const t = getTime(msg);
-        if (t) msg.mes = `${formatStamp(toZonedMoment(t, tz), s.stampFormat)}\n${msg.mes}`;
+        text = t ? formatStamp(toZonedMoment(t, tz), fmt) : '';
+        if (stampCache.size >= 5000) stampCache.clear();
+        stampCache.set(raw, text);
+    }
+    return text;
+}
+
+function addStamps(chat, s, tz = '') {
+    const n = Math.floor(Number(s.stampLastN)) || 0;
+    const start = n > 0 ? Math.max(0, chat.length - n) : 0;
+    const fmt = String(s.stampFormat ?? '') || DEFAULTS.stampFormat; // 빈 포맷이면 moment 기본(ISO)이 찍히는 걸 방지
+    for (let i = start; i < chat.length; i++) {
+        const msg = chat[i];
+        if (isExcluded(msg, s) || typeof msg.mes !== 'string' || !msg.mes) continue; // 빈 메시지에 스탬프만 남는 것 방지
+        const stamp = getStampText(msg, tz, fmt);
+        if (stamp) msg.mes = `${stamp}\n${msg.mes}`;
     }
 }
 
 // moment.js 포맷 문자열을 정규식 패턴으로 변환 (AI가 따라 출력한 타임스탬프 제거용)
-const STAMP_TOKEN_RE = /YYYY|YY|MMMM|MMM|MM|M|DD|D|dddd|ddd|dd|HH|H|hh|h|mm|m|ss|s|A|a|\s+|./g;
+// 맨 앞 \[...\] 는 moment 의 리터럴 이스케이프 (예: "YYYY-MM-DD [at] HH:mm")
+const STAMP_TOKEN_RE =
+    /\[[^\]]*\]|YYYY|YY|MMMM|MMM|MM|M|Do|DD|D|dddd|ddd|dd|d|HH|H|hh|h|mm|m|ss|s|SSS|A|a|ZZ|Z|\s+|./g;
 const STAMP_TOKEN_MAP = {
     YYYY: '\\d{4}',
     YY: '\\d{2}',
@@ -363,11 +440,13 @@ const STAMP_TOKEN_MAP = {
     MMM: '[A-Za-z가-힣]{1,4}\\.?',
     MM: '(?:0[1-9]|1[0-2])',
     M: '(?:1[0-2]|[1-9])',
+    Do: '(?:3[01]|[12]\\d|[1-9])(?:st|nd|rd|th)?',
     DD: '(?:0[1-9]|[12]\\d|3[01])',
     D: '(?:3[01]|[12]\\d|[1-9])',
     dddd: '[A-Za-z가-힣]+',
     ddd: '[A-Za-z가-힣]{1,4}\\.?',
     dd: '[A-Za-z가-힣]{1,2}',
+    d: '[0-6]',
     HH: '(?:[01]\\d|2[0-3])',
     H: '(?:2[0-3]|1\\d|\\d)',
     hh: '(?:0[1-9]|1[0-2])',
@@ -376,8 +455,11 @@ const STAMP_TOKEN_MAP = {
     m: '[0-5]?\\d',
     ss: '[0-5]\\d',
     s: '[0-5]?\\d',
+    SSS: '\\d{3}',
     A: '(?:AM|PM|am|pm|오전|오후)',
     a: '(?:AM|PM|am|pm|오전|오후)',
+    ZZ: '[+-]\\d{2}:?\\d{2}',
+    Z: '[+-]\\d{2}:?\\d{2}',
 };
 
 function escapeRegex(str) {
@@ -397,6 +479,7 @@ function buildStampRegex(fmt) {
 
     let hasToken = false;
     const body = inner.replace(STAMP_TOKEN_RE, (tok) => {
+        if (tok.length > 2 && tok.startsWith('[') && tok.endsWith(']')) return escapeRegex(tok.slice(1, -1));
         if (STAMP_TOKEN_MAP[tok]) {
             hasToken = true;
             return STAMP_TOKEN_MAP[tok];
@@ -429,7 +512,7 @@ function onMessageReceived(messageId) {
 
     const c = ctx();
     const msg = c.chat?.[messageId];
-    if (!msg || msg.is_user || isExcluded(msg) || typeof msg.mes !== 'string') return;
+    if (!msg || msg.is_user || isExcluded(msg, s) || typeof msg.mes !== 'string') return;
 
     const cleaned = stripEchoedStamp(msg.mes, s.stampFormat);
     if (cleaned === msg.mes) return;
@@ -444,7 +527,14 @@ function onMessageReceived(messageId) {
     c.saveChat?.();
 }
 
-// 알림이 필요 없으면 '' 반환 (뒤에서 유효한 메시지 2개만 찾고 중단 → O(1))
+// 템플릿이 {{now}} 를 쓸 때만 계산한다 (UI 변수 목록엔 없는 숨은 변수라 기존 사용자 호환용)
+function nowVars(tpl, tz) {
+    return tpl.includes('{{now}}')
+        ? { now: toZonedMoment(getMoment()(), tz).format('YYYY-MM-DD dddd HH:mm') }
+        : {};
+}
+
+// 알림이 필요 없으면 '' 반환 (뒤에서 유효한 메시지 2개만 찾고 중단 → 보통 O(1))
 function buildGapNote(chat, s, tz = '') {
     let last = null;
     let prev = null;
@@ -459,9 +549,6 @@ function buildGapNote(chat, s, tz = '') {
     }
     if (!last) return '';
 
-    const now = getMoment()();
-    const vars = { now: toZonedMoment(now, tz).format('YYYY-MM-DD dddd HH:mm') };
-
     if (last.is_user) {
         // 유저가 늦게 답장: 캐릭터 마지막 메시지 -> 유저 메시지
         if (!prev || prev.is_user) return '';
@@ -471,30 +558,44 @@ function buildGapNote(chat, s, tz = '') {
 
         const gap = to.diff(from, 'seconds');
         if (gap < s.minGapSec) return '';
-        return fillTemplate(s.tplUserDelay, { ...vars, gap: formatGap(gap), char: prev.name });
+        return fillTemplate(s.tplUserDelay, {
+            ...nowVars(s.tplUserDelay, tz),
+            gap: formatGap(gap),
+            char: prev.name,
+        });
     }
 
     // 유저 답장 없이 캐릭터가 이어서 보내는 경우: 캐릭터 마지막 메시지 -> 지금
     const from = getTime(last);
     if (!from) return '';
 
-    const gap = now.diff(from, 'seconds');
+    const gap = getMoment()().diff(from, 'seconds');
     if (gap < s.minGapSec) return '';
-    return fillTemplate(s.tplSelfContinuous, { ...vars, gap: formatGap(gap), char: last.name });
+    return fillTemplate(s.tplSelfContinuous, {
+        ...nowVars(s.tplSelfContinuous, tz),
+        gap: formatGap(gap),
+        char: last.name,
+    });
 }
 
 async function onGenerate(chat, _contextSize, _abort, type) {
-    const s = getSettings();
-    setNote('');     // 이전 알림이 남아있지 않게 항상 먼저 비운다
-    setRealtime(''); // 리얼타임 프롬프트도 먼저 비운다
+    // 확장 쪽 오류가 생성 자체를 막으면 안 되므로 전체를 감싼다
+    try {
+        const s = getSettings();
+        setNote('');     // 이전 알림이 남아있지 않게 항상 먼저 비운다
+        setRealtime(''); // 리얼타임 프롬프트도 먼저 비운다
 
-    if (!isTargetEnabled() || !chat?.length) return;
-    if (type === 'quiet' || type === 'impersonate') return;
+        if (type === 'quiet' || type === 'impersonate') return;
+        if (!chat?.length || !isTargetEnabled()) return;
 
-    const tz = getTargetTimezone();
-    if (s.realtime && s.realtimeTpl?.trim()) setRealtime(s.realtimeTpl, s, tz);
-    if (s.stamp) addStamps(chat, s, tz);
-    if (s.gapNotice) setNote(buildGapNote(chat, s, tz), s);
+        const tz = getTargetTimezone();
+        if (s.realtime && s.realtimeTpl?.trim()) setRealtime(s.realtimeTpl, s, tz);
+        if (s.stamp) addStamps(chat, s, tz);
+        // Continue 는 같은 메시지를 이어 쓰는 것이라 "답장이 없었다" 알림이 의미 없음
+        if (s.gapNotice && type !== 'continue') setNote(buildGapNote(chat, s, tz), s);
+    } catch (err) {
+        console.warn('[Toast] prompt injection failed:', err);
+    }
 }
 
 
@@ -533,7 +634,7 @@ const BOXES_HTML = `
                     </select>
                 </span>
             </div>
-            <small class="pbj-desc">No notice is injected if the gap is shorter than this.</small>
+            <small class="pbj-desc">No notice is injected if the gap is shorter than this. (0 = every turn)</small>
 
             <div class="pbj-tt-pos-group">
                 <div role="radiogroup" aria-label="Injection position">
@@ -736,13 +837,27 @@ const BOXES_HTML = `
         <i class="fa-solid fa-sliders"></i>Other Settings<i class="fa-solid fa-chevron-right pbj-chevron"></i>
     </legend>
     <div class="pbj-item">
+        <label class="pbj-opt" for="pbj_tt_default_on">
+            <span class="pbj-opt-title">Default on for characters</span>
+            <span class="pbj-switch"><input type="checkbox" id="pbj_tt_default_on"><span class="pbj-slider"></span></span>
+        </label>
+        <small class="pbj-desc">Applies Toast automatically to characters you haven't toggled individually.</small>
+    </div>
+    <div class="pbj-item">
+        <label class="pbj-opt" for="pbj_tt_default_group_on">
+            <span class="pbj-opt-title">Default on for groups</span>
+            <span class="pbj-switch"><input type="checkbox" id="pbj_tt_default_group_on"><span class="pbj-slider"></span></span>
+        </label>
+        <small class="pbj-desc">Applies Toast automatically to groups you haven't toggled individually.</small>
+    </div>
+    <div class="pbj-item">
         <label class="pbj-opt" for="pbj_tt_ignore_slash">
             <span class="pbj-opt-title">Ignore slash command messages</span>
             <span class="pbj-switch"><input type="checkbox" id="pbj_tt_ignore_slash"><span class="pbj-slider"></span></span>
         </label>
         <small class="pbj-desc">Excludes messages created by slash commands (e.g. /sendas, /comment, /sys) from Message Gap, timestamps, and auto-removal.</small>
     </div>
-    <small class="pbj-desc pbj-hint">Click to expand: slash command message handling.</small>
+    <small class="pbj-desc pbj-hint">Click to expand: default activation and slash command handling.</small>
 </fieldset>`;
 
 // 상위 토글이 꺼지면 하위 칸을 흐리게 + input 도 같이 잠근다 (키보드 조작 방지)
@@ -753,9 +868,23 @@ function setDisabled(box, off) {
 
 function bindPanel(wrap) {
     const byId = (id) => wrap.querySelector(`#${id}`);
-    const store = (key, value) => {
-        getSettings()[key] = value;
+    // 값은 즉시 메모리에 반영하고, 입력 중 연타(textarea/숫자칸)는 저장만 늦춘다
+    let saveTimer = null;
+    const flushSave = () => {
+        if (saveTimer === null) return;
+        clearTimeout(saveTimer);
+        saveTimer = null;
         saveSettings();
+    };
+    const saveLater = () => {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(flushSave, 400);
+    };
+    window.addEventListener('pagehide', flushSave);
+    const store = (key, value, deferred = false) => {
+        getSettings()[key] = value;
+        if (deferred) saveLater();
+        else saveSettings();
     };
 
     // 켜짐/꺼짐이 바뀌면 의존하는 칸들의 잠금 상태를 다시 맞춘다
@@ -793,7 +922,8 @@ function bindPanel(wrap) {
         const input = byId(id);
         input.value = getSettings()[key];
         input.addEventListener('input', () => {
-            store(key, isNumber ? Number(input.value) || 0 : input.value);
+            // 숫자는 음수/소수/빈칸을 0 이상의 정수로 정리 (빈칸은 0, 즉 '전부' 로 해석되니 stampLastN 은 주의)
+            store(key, isNumber ? Math.max(0, Math.floor(Number(input.value)) || 0) : input.value, true);
         });
     };
 
@@ -853,7 +983,7 @@ function bindPanel(wrap) {
         const s = getSettings();
         s.minGapUnit = minUnit.value;
         s.minGapSec = Math.round(val * mult);
-        saveSettings();
+        saveLater();
     };
     minInput.addEventListener('input', saveMinGap);
     minUnit.addEventListener('change', saveMinGap);
@@ -931,6 +1061,17 @@ function bindPanel(wrap) {
     bindCheck('pbj_tt_strip_stamp', 'stripEchoedStamp');
 
     /* --- 4. Other Settings --- */
+    for (const [id, key] of [
+        ['pbj_tt_default_on', 'defaultEnabled'],
+        ['pbj_tt_default_group_on', 'defaultEnabledGroup'],
+    ]) {
+        const el = byId(id);
+        el.checked = !!getSettings()[key];
+        el.addEventListener('change', () => {
+            store(key, el.checked);
+            refreshTarget();
+        });
+    }
     bindCheck('pbj_tt_ignore_slash', 'ignoreSlashCommands');
 
     // 접이식 박스 (제목/안내문구 클릭 + Enter/Space)

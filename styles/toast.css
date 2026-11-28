@@ -47,8 +47,8 @@
 #pbj-toast-settings .pbj-tt-sub-opt {
     margin-top: calc(var(--pbj-sp) * 3);
     padding-top: calc(var(--pbj-sp) * 2.5);
-    border-top: 1px dashed var(--pbj-line);
-    border-top: var(--pbj-divider);
+    /* var() 가 무효가 되면 앞 선언으로 폴백되지 않으므로 var() 자체의 폴백 인자를 쓴다 */
+    border-top: var(--pbj-divider, 1px dashed var(--pbj-line));
 }
 
 
@@ -87,6 +87,11 @@
 #pbj-toast-settings .pbj-tt-depth-row.pbj-disabled {
     opacity: 0.4;
     pointer-events: none;
+}
+
+/* 상위 칸이 이미 흐려진 경우 깊이 행이 한 번 더 흐려지지 않게 (0.4 × 0.4 방지) */
+#pbj-toast-settings .pbj-disabled .pbj-tt-depth-row.pbj-disabled {
+    opacity: 1;
 }
 
 #pbj-toast-settings .pbj-tt-inline-field {

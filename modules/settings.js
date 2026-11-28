@@ -8,9 +8,9 @@ const SCHEMA_VERSION = 2;
 const DEFAULTS = {
     peanut: { enabled: true },
     butter: { enabled: true },
-    jelly:  { enabled: false }, // 비어 있음
+    jelly:  { enabled: true },
     toast:  { enabled: true },
-    crust:  { enabled: false }, // 비어 있음
+    crust:  { enabled: true },
 };
 
 // 모듈 이름이 바뀌기 전(v1) 저장값을 새 이름으로 옮긴다.
