@@ -91,6 +91,93 @@ export function curChar() {
     return ch ? { ch, id: ctx.characterId } : null;
 }
 
+export function isGroupChat() {
+    return Boolean(getContext().groupId);
+}
+
+export function getCurrentGroup() {
+    const ctx = getContext();
+    if (!ctx.groupId || !Array.isArray(ctx.groups)) return null;
+    return ctx.groups.find(g => g && g.id === ctx.groupId) || null;
+}
+
+export function getGroupMembers() {
+    const ctx = getContext();
+    const group = getCurrentGroup();
+    if (!group || !Array.isArray(group.members) || !Array.isArray(ctx.characters)) return [];
+    const byAvatar = new Map();
+    for (const ch of ctx.characters) {
+        if (ch?.avatar) byAvatar.set(ch.avatar, ch);
+    }
+    const members = [];
+    const seen = new Set();
+    for (const av of group.members) {
+        if (!av || seen.has(av)) continue;
+        const ch = byAvatar.get(av);
+        if (ch) {
+            seen.add(av);
+            members.push(ch);
+        }
+    }
+    return members;
+}
+
+function extractAvatarFromForceAvatar(forceAvatar) {
+    if (typeof forceAvatar !== 'string' || !forceAvatar) return '';
+    try {
+        const u = new URL(forceAvatar, location.origin);
+        const fileParam = u.searchParams.get('file');
+        if (fileParam) return safeDecode(fileParam);
+        const last = u.pathname.split('/').pop() || '';
+        return safeDecode(last);
+    } catch {
+        return '';
+    }
+}
+
+// 메시지 화자 캐릭터 반환 (1:1 채팅 및 그룹챗 공통)
+export function resolveMessageChar(m) {
+    if (!m || m.is_user) return null;
+    const ctx = getContext();
+    if (!ctx.groupId) {
+        const c = curChar();
+        return (c && isCharMessage(m, c.ch)) ? c.ch : null;
+    }
+    if (m.is_system && m.extra?.type) return null;
+    const chars = Array.isArray(ctx.characters) ? ctx.characters : [];
+    if (!chars.length) return null;
+
+    if (m.original_avatar) {
+        const found = chars.find(ch => ch?.avatar === m.original_avatar);
+        if (found) return found;
+    }
+    if (m.force_avatar) {
+        const fa = extractAvatarFromForceAvatar(m.force_avatar);
+        if (fa) {
+            const found = chars.find(ch => ch?.avatar === fa);
+            if (found) return found;
+        }
+    }
+    if (m.name) {
+        const members = getGroupMembers();
+        const inGroup = members.find(ch => ch.name === m.name);
+        if (inGroup) return inGroup;
+        const anyChar = chars.find(ch => ch?.name === m.name);
+        if (anyChar) return anyChar;
+    }
+    return null;
+}
+
+// 생성 시점(인터셉터 등)에 현재 발화 중인 캐릭터 반환 (1:1 및 그룹챗 공통)
+export function getActiveSpeakingChar() {
+    const ctx = getContext();
+    if (ctx.characterId !== undefined && ctx.characterId !== null) {
+        const ch = ctx.characters?.[ctx.characterId];
+        if (ch) return ch;
+    }
+    return null;
+}
+
 // 유저 메시지는 제외. 숨김(is_system) 처리된 캐릭터 메시지는 포함하되 시스템 알림(extra.type)은 제외
 export function isCharMessage(m, ch) {
     return Boolean(m && !m.is_user && (!m.is_system || (!m.extra?.type && (m.name === ch.name || m.original_avatar === ch.avatar))));
@@ -272,7 +359,7 @@ export function applyMessageElementAvatar(mesEl, c, chat, defaultSrc = defaultAv
     if (!isCharMessage(m, c.ch)) return;
 
     // 우선순위: Butter 감정표현 프사 > Peanut 얼터 프사 > 기본 아바타
-    let targetPath = butterBridge?.getExprAvatarPath?.(m) || null;
+    let targetPath = butterBridge?.getExprAvatarPath?.(m, c.ch) || null;
     if (!targetPath) {
         targetPath = peanutBridge?.getAlterAvatarPath?.(m, c.ch) || null;
     }
@@ -280,13 +367,29 @@ export function applyMessageElementAvatar(mesEl, c, chat, defaultSrc = defaultAv
     if (imgEl) setImgAvatar(imgEl, targetPath, defaultSrc, c.ch.avatar);
 }
 
+function applyGroupMessageElementAvatar(mesEl, chat) {
+    const idAttr = mesEl.getAttribute('mesid');
+    if (idAttr === null) return;
+    const m = chat[Number(idAttr)];
+    const ch = resolveMessageChar(m);
+    if (!ch) return;
+
+    const targetPath = butterBridge?.getExprAvatarPath?.(m, ch) || null;
+    const imgEl = mesEl.querySelector('.avatar img');
+    if (imgEl) setImgAvatar(imgEl, targetPath, defaultAvatarUrl(ch), ch.avatar);
+}
+
 export function applyMessageAvatarById(msgId) {
-    const c = curChar();
     const chat = getContext().chat;
-    if (!c || !chat) return;
+    if (!chat) return;
     const mesEl = document.querySelector(`#chat .mes[mesid="${msgId}"]`);
     if (!mesEl) return;
-    applyMessageElementAvatar(mesEl, c, chat);
+    const c = curChar();
+    if (c) {
+        applyMessageElementAvatar(mesEl, c, chat);
+    } else if (isGroupChat()) {
+        applyGroupMessageElementAvatar(mesEl, chat);
+    }
 }
 
 let fullAvatarScanRaf = 0;
@@ -302,17 +405,25 @@ function markAppliedInFrame(el) {
 
 export function applyChatAvatars(targetMesEls = null) {
     if (targetMesEls) {
-        const c = curChar();
         const chat = getContext().chat;
-        if (!c || !chat) return;
-        if (peanutBridge?.isStateStale?.(c.ch.avatar)) return;
-
-        const defaultSrc = defaultAvatarUrl(c.ch);
-        for (let i = 0; i < targetMesEls.length; i++) {
-            const el = targetMesEls[i];
-            if (appliedMesInFrame?.has(el)) continue;
-            applyMessageElementAvatar(el, c, chat, defaultSrc);
-            markAppliedInFrame(el);
+        if (!chat) return;
+        const c = curChar();
+        if (c) {
+            if (peanutBridge?.isStateStale?.(c.ch.avatar)) return;
+            const defaultSrc = defaultAvatarUrl(c.ch);
+            for (let i = 0; i < targetMesEls.length; i++) {
+                const el = targetMesEls[i];
+                if (appliedMesInFrame?.has(el)) continue;
+                applyMessageElementAvatar(el, c, chat, defaultSrc);
+                markAppliedInFrame(el);
+            }
+        } else if (isGroupChat()) {
+            for (let i = 0; i < targetMesEls.length; i++) {
+                const el = targetMesEls[i];
+                if (appliedMesInFrame?.has(el)) continue;
+                applyGroupMessageElementAvatar(el, chat);
+                markAppliedInFrame(el);
+            }
         }
         return;
     }
@@ -321,14 +432,19 @@ export function applyChatAvatars(targetMesEls = null) {
     if (fullAvatarScanRaf) return;
     fullAvatarScanRaf = requestAnimationFrame(() => {
         fullAvatarScanRaf = 0;
-        const c = curChar();
         const chat = getContext().chat;
-        if (!c || !chat) return;
-
-        const defaultSrc = defaultAvatarUrl(c.ch);
+        if (!chat) return;
+        const c = curChar();
         const list = document.querySelectorAll('#chat .mes');
-        for (let i = 0; i < list.length; i++) {
-            applyMessageElementAvatar(list[i], c, chat, defaultSrc);
+        if (c) {
+            const defaultSrc = defaultAvatarUrl(c.ch);
+            for (let i = 0; i < list.length; i++) {
+                applyMessageElementAvatar(list[i], c, chat, defaultSrc);
+            }
+        } else if (isGroupChat()) {
+            for (let i = 0; i < list.length; i++) {
+                applyGroupMessageElementAvatar(list[i], chat);
+            }
         }
     });
 }

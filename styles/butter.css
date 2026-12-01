@@ -242,3 +242,94 @@
 .mes.ad-holding {
     display: none !important;
 }
+
+/* ===== 그룹챗 멤버 선택기 ===== */
+#pbj-butter-settings .pbj-bt-group-box {
+    margin-bottom: calc(var(--pbj-sp) * 3);
+    padding: calc(var(--pbj-sp) * 2.5);
+    border: 1px solid var(--pbj-line);
+    border-radius: var(--pbj-radius);
+    background: rgba(255, 255, 255, 0.025);
+}
+
+#pbj-butter-settings .pbj-bt-member-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: calc(var(--pbj-sp) * 1.5);
+    margin-top: calc(var(--pbj-sp) * 2);
+}
+
+#pbj-butter-settings .pbj-bt-member-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 4px 10px 4px 5px;
+    border: 1px solid var(--pbj-line) !important;
+    border-radius: 999px;
+    background: transparent;
+    color: inherit;
+    font-size: var(--text-sm, 0.875em);
+    cursor: pointer;
+    opacity: 0.78;
+    transition: opacity 0.15s, border-color 0.15s, background 0.15s;
+}
+
+#pbj-butter-settings .pbj-bt-member-chip:hover {
+    opacity: 1;
+    border-color: var(--pbj-accent) !important;
+}
+
+#pbj-butter-settings .pbj-bt-member-chip.pbj-bt-member-active {
+    opacity: 1;
+    border-color: var(--pbj-accent) !important;
+    background: rgba(255, 255, 255, 0.1);
+    font-weight: 600;
+}
+
+#pbj-butter-settings .pbj-bt-member-chip.pbj-bt-member-off {
+    opacity: 0.45;
+    border-style: dashed !important;
+}
+
+#pbj-butter-settings .pbj-bt-member-chip.pbj-bt-member-off.pbj-bt-member-active {
+    opacity: 0.75;
+}
+
+#pbj-butter-settings .pbj-bt-member-chip img {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex: 0 0 auto;
+}
+
+#pbj-butter-settings .pbj-bt-member-chip span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 140px;
+}
+
+#pbj-butter-settings .pbj-bt-member-off-icon {
+    font-size: 0.8em;
+    opacity: 0.8;
+}
+
+#pbj-butter-settings .pbj-bt-member-toggle {
+    margin-top: calc(var(--pbj-sp) * 2.5);
+    padding-top: calc(var(--pbj-sp) * 2);
+    border-top: 1px solid var(--pbj-line);
+}
+
+#pbj-butter-settings .pbj-bt-member-badge {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--pbj-accent);
+    font-size: 0.8em;
+    font-weight: 500;
+    opacity: 0.9;
+    vertical-align: middle;
+}

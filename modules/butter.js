@@ -17,14 +17,19 @@ import {
     applyMessageAvatarById,
     bindWheelScroll,
     curChar,
+    defaultAvatarUrl,
     escapeHtml,
     fetchAllSpriteGroups,
     fetchFolderSprites,
     fetchWithTimeout,
     findBaseFolder,
+    getActiveSpeakingChar,
     getBaseFolderCandidates,
+    getGroupMembers,
     isCharMessage,
+    isGroupChat,
     registerButterBridge,
+    resolveMessageChar,
     restoreTabScroll,
     runWithConcurrency,
     safeDecode,
@@ -90,6 +95,8 @@ const DEFAULTS = {
     adInlineLlmActive: 0,
     adInlineFolders: {},
     adFallback: '#none',
+    adFallbacks: {},
+    adDisabledChars: {},
     adFilterAvailable: true,
     adTranslate: false,
     adAllowMultiple: true,
@@ -103,7 +110,7 @@ const BOOLEAN_SETTINGS = [
     'adTranslate', 'adAllowMultiple', 'adReroll', 'adPreReveal',
 ];
 const STRING_SETTINGS = ['adApi', 'adDirectProvider', 'adDirectModel', 'adFallback', 'adInlineDirectProvider', 'adInlineDirectModel'];
-const MAP_SETTINGS = ['adFolders', 'adInlineFolders'];
+const MAP_SETTINGS = ['adFolders', 'adInlineFolders', 'adFallbacks', 'adDisabledChars'];
 
 const PROMPT_SETS = {
     llm: { list: 'adLlmPrompts', active: 'adLlmActive', def: DEFAULT_LLM_PROMPT, textarea: 'ad_llm_prompt', tabs: 'ad_llm_tabs' },
@@ -279,6 +286,62 @@ function getActiveLlmPrompt() {
     return getActivePromptText('llm');
 }
 
+/* ---------- 그룹챗 / 캐릭터별 상태 헬퍼 ---------- */
+
+let selectedGroupAvatar = null;
+
+function isCharExprDisabled(ch) {
+    if (!ch?.avatar) return false;
+    return Boolean(getSettings().adDisabledChars?.[ch.avatar]);
+}
+
+function getCharFallback(ch) {
+    const s = getSettings();
+    if (ch?.avatar && Object.prototype.hasOwnProperty.call(s.adFallbacks || {}, ch.avatar)) {
+        return String(s.adFallbacks[ch.avatar] || '#none');
+    }
+    return String(s.adFallback || '#none');
+}
+
+function getChatContextKey() {
+    const ctx = getContext();
+    if (ctx.groupId) {
+        const members = getGroupMembers().map(m => m.avatar).join(',');
+        return `group:${ctx.groupId}|${members}`;
+    }
+    const c = curChar();
+    return c ? `char:${c.ch.avatar}` : null;
+}
+
+function getPanelTargetChar() {
+    const c = curChar();
+    if (c) return c.ch;
+    if (!isGroupChat()) return null;
+
+    const members = getGroupMembers();
+    if (!members.length) {
+        selectedGroupAvatar = null;
+        return null;
+    }
+    if (selectedGroupAvatar) {
+        const hit = members.find(m => m.avatar === selectedGroupAvatar);
+        if (hit) return hit;
+    }
+    // 기본 선택: 최근 발화자 우선, 없으면 첫 번째 멤버
+    const chat = getContext().chat;
+    if (Array.isArray(chat)) {
+        for (let i = chat.length - 1; i >= 0; i--) {
+            const speaker = resolveMessageChar(chat[i]);
+            if (speaker && members.some(m => m.avatar === speaker.avatar)) {
+                selectedGroupAvatar = speaker.avatar;
+                return speaker;
+            }
+        }
+    }
+    selectedGroupAvatar = members[0].avatar;
+    return members[0];
+}
+
 /* ---------- SillyTavern 스탠딩 / VN 영역(#expression-holder) 연동 ---------- */
 
 function ensureExpressionHolder() {
@@ -296,23 +359,37 @@ function ensureExpressionHolder() {
     return $('#expression-holder');
 }
 
-let exprCache = null; // { chat, len, avatar, idx }
+let exprCache = null; // { chat, len, key, idx }
 function invalidateExprCache() { exprCache = null; }
 
-function getLastExprAvatar(ch) {
-    const chat = getContext().chat;
-    if (!Array.isArray(chat) || !ch) return null;
+function getLastExprAvatar(ch = null) {
+    const ctx = getContext();
+    const chat = ctx.chat;
+    if (!Array.isArray(chat)) return null;
+    const groupMode = isGroupChat();
+    if (!groupMode && !ch) return null;
+
+    const cacheKey = groupMode ? `group:${ctx.groupId}` : ch.avatar;
     const c = exprCache;
-    if (c && c.chat === chat && c.len === chat.length && c.avatar === ch.avatar) {
+    if (c && c.chat === chat && c.len === chat.length && c.key === cacheKey) {
         if (c.idx < 0) return null;
-        const v = chat[c.idx]?.extra?.expr_avatar;
+        const m = chat[c.idx];
+        const v = m?.extra?.expr_avatar;
         if (v) return v.split('?')[0];
     }
     let found = -1;
     for (let i = chat.length - 1; i >= 0; i--) {
-        if (isCharMessage(chat[i], ch) && chat[i].extra?.expr_avatar) { found = i; break; }
+        const m = chat[i];
+        if (!m?.extra?.expr_avatar) continue;
+        if (groupMode) {
+            const speaker = resolveMessageChar(m);
+            if (speaker && !isCharExprDisabled(speaker)) { found = i; break; }
+        } else if (isCharMessage(m, ch) && !isCharExprDisabled(ch)) {
+            found = i;
+            break;
+        }
     }
-    exprCache = { chat, len: chat.length, avatar: ch.avatar, idx: found };
+    exprCache = { chat, len: chat.length, key: cacheKey, idx: found };
     return found < 0 ? null : chat[found].extra.expr_avatar.split('?')[0];
 }
 
@@ -355,7 +432,7 @@ let standingLastRetryTs = 0;
 
 function isStandingManaged() {
     const s = getSettings();
-    return Boolean(isEnabled() && s.useExpressionsAvatar && s.exprToStanding && curChar());
+    return Boolean(isEnabled() && s.useExpressionsAvatar && s.exprToStanding && (curChar() || isGroupChat()));
 }
 
 function disconnectStandingObs() {
@@ -452,9 +529,10 @@ function hideStandingView() {
 function updateStandingView(explicitSrc = null) {
     const s = getSettings();
     const c = curChar();
-    if (!isEnabled() || !s.useExpressionsAvatar || !s.exprToStanding || !c) return hideStandingView();
+    const groupMode = isGroupChat();
+    if (!isEnabled() || !s.useExpressionsAvatar || !s.exprToStanding || (!c && !groupMode)) return hideStandingView();
 
-    const src = (explicitSrc ? explicitSrc.split('?')[0] : null) || getLastExprAvatar(c.ch);
+    const src = (explicitSrc ? explicitSrc.split('?')[0] : null) || getLastExprAvatar(c?.ch || null);
     if (!src) return hideStandingView();
 
     ensureExpressionHolder();
@@ -485,14 +563,15 @@ function updateStandingView(explicitSrc = null) {
 
 /* ---------- 단독 감정·장면 분류 엔진 ---------- */
 
-function stampExpressionSprite(rawSrc, targetMsgId, expectedMsg = null, expectedChat = null) {
+function stampExpressionSprite(rawSrc, targetMsgId, expectedMsg = null, expectedChat = null, expectedChar = null) {
     if (!getSettings().useExpressionsAvatar) return;
-    const c = curChar();
-    if (!c || !rawSrc || targetMsgId === null || targetMsgId === undefined) return;
+    if (!rawSrc || targetMsgId === null || targetMsgId === undefined) return;
     const ctx = getContext();
     if (expectedChat && ctx.chat !== expectedChat) return;
     const m = ctx.chat?.[targetMsgId];
-    if (!m || (expectedMsg && m !== expectedMsg) || !isCharMessage(m, c.ch)) return;
+    if (!m || (expectedMsg && m !== expectedMsg)) return;
+    const ch = expectedChar || resolveMessageChar(m);
+    if (!ch || isCharExprDisabled(ch)) return;
     const cleanSrc = toZoomSafePath(rawSrc);
     if (!cleanSrc) return;
     if (m.extra?.expr_avatar !== cleanSrc) {
@@ -589,36 +668,41 @@ function parseInlineLabels(mes, availableLabels) {
 const baseFolderByAvatar = new Map();
 const inlineLoadTried = new Set();
 
-function scheduleInlineSpriteLoad() {
-    const c = curChar();
+function scheduleInlineSpriteLoad(ch = null) {
+    const target = ch || getPanelTargetChar();
     const s = getSettings();
-    if (!c || !s.adInlineEnabled) return;
-    const key = `${c.ch.avatar}|${s.adInlineFolders[c.ch.avatar] || ''}`;
+    if (!target || !s.adInlineEnabled || isCharExprDisabled(target)) return;
+    const key = `${target.avatar}|${s.adFolders[target.avatar] || ''}|${s.adInlineFolders[target.avatar] || ''}`;
     if (inlineLoadTried.has(key)) return;
     inlineLoadTried.add(key);
-    loadSpriteSets(c.ch).then(() => renderAllInlineTags()).catch((e) => console.error('[PB&J Butter] inline sprite load failed', e));
+    loadSpriteSets(target).then(() => renderAllInlineTags()).catch((e) => console.error('[PB&J Butter] inline sprite load failed', e));
 }
 
 function getPanelWrap() {
     return document.getElementById(`pbj-${KEY}-settings`);
 }
 
-function getActiveSpritesSync() {
-    const c = curChar();
-    if (!c) return [];
+function getActiveSpritesSync(ch = null) {
+    const target = ch || getPanelTargetChar();
+    if (!target) return [];
     const wrap = getPanelWrap();
-    const folder = getSettings().adFolders[c.ch.avatar] || wrap?._adActiveFolder || baseFolderByAvatar.get(c.ch.avatar);
-    return (folder && spriteListCache.get(safeFolderName(folder))) || wrap?._adSprites || [];
+    const samePanel = wrap?._adTargetAvatar === target.avatar;
+    const folder = getSettings().adFolders[target.avatar]
+        || (samePanel ? wrap?._adActiveFolder : '')
+        || baseFolderByAvatar.get(target.avatar);
+    return (folder && spriteListCache.get(safeFolderName(folder))) || (samePanel ? wrap?._adSprites : null) || [];
 }
 
-function getInlineFolderOverride() {
-    const c = curChar();
-    return c ? (getSettings().adInlineFolders[c.ch.avatar] || '') : '';
+function getInlineFolderOverride(ch = null) {
+    const target = ch || getPanelTargetChar();
+    return target ? (getSettings().adInlineFolders[target.avatar] || '') : '';
 }
 
-function getInlineSpritesSync() {
-    const own = getInlineFolderOverride();
-    if (!own) return getActiveSpritesSync();
+function getInlineSpritesSync(ch = null) {
+    const target = ch || getPanelTargetChar();
+    if (!target) return [];
+    const own = getInlineFolderOverride(target);
+    if (!own) return getActiveSpritesSync(target);
     return spriteListCache.get(safeFolderName(own)) || [];
 }
 
@@ -627,7 +711,11 @@ const formatLabels = (labels) => labels.map(l => `"${l}"`).join(', ');
 
 async function loadSpriteSets(ch) {
     const s = getSettings();
-    let folder1 = s.adFolders[ch.avatar] || getPanelWrap()?._adActiveFolder || baseFolderByAvatar.get(ch.avatar);
+    const wrap = getPanelWrap();
+    const samePanel = wrap?._adTargetAvatar === ch.avatar;
+    let folder1 = s.adFolders[ch.avatar]
+        || (samePanel ? wrap?._adActiveFolder : '')
+        || baseFolderByAvatar.get(ch.avatar);
     if (!folder1) folder1 = (await findBaseFolder(ch)).baseFolder;
     if (folder1) baseFolderByAvatar.set(ch.avatar, folder1);
     const sprites1 = folder1 ? await fetchFolderSprites(folder1) : [];
@@ -668,10 +756,10 @@ async function refreshInlinePrompt(roll = false) {
     const clear = () => ctx.setExtensionPrompt(INLINE_PROMPT_ID, '', 1, 0, false, 0);
     const s = getSettings();
     if (!isEnabled() || !s.adInlineEnabled) return clear();
-    const c = curChar();
-    if (!c) return clear();
+    const ch = getActiveSpeakingChar();
+    if (!ch || isCharExprDisabled(ch)) return clear();
     try {
-        const { sprites1, sprites2, own } = await loadSpriteSets(c.ch);
+        const { sprites1, sprites2, own } = await loadSpriteSets(ch);
         if (s.adInlineSource !== 'ai') return clear();
         const { labels1, labels2, avail2 } = buildInlineLabels(s, own, sprites1, sprites2);
         if (!avail2.length) return clear();
@@ -684,8 +772,14 @@ async function refreshInlinePrompt(roll = false) {
     }
 }
 
-function makeInlineCtx() {
-    return { own: getInlineFolderOverride(), sprites: getInlineSpritesSync(), multi: getSettings().adAllowMultiple };
+function makeInlineCtx(ch = null) {
+    const target = ch || getPanelTargetChar();
+    return {
+        ch: target,
+        own: getInlineFolderOverride(target),
+        sprites: getInlineSpritesSync(target),
+        multi: getSettings().adAllowMultiple,
+    };
 }
 
 function resolveInlineSrc(label, m, ic) {
@@ -719,7 +813,7 @@ function appendApiLabelImage(textEl, m, ic) {
     }
     const src = resolveInlineSrc(label, m, ic);
     if (!src) {
-        if (!ic.sprites.length) scheduleInlineSpriteLoad();
+        if (!ic.sprites.length) scheduleInlineSpriteLoad(ic.ch);
         return;
     }
     const img = document.createElement('img');
@@ -738,15 +832,16 @@ function renderInlineTagsInMes(mesEl) {
     if (!textEl) return;
     const idAttr = mesEl.getAttribute('mesid');
     const m = idAttr !== null ? getContext().chat?.[Number(idAttr)] : null;
-    const active = isEnabled() && s.adInlineEnabled;
+    const ch = resolveMessageChar(m);
+    const active = isEnabled() && s.adInlineEnabled && Boolean(ch) && !isCharExprDisabled(ch);
 
     let ic = null;
-    const getIc = () => ic || (ic = makeInlineCtx());
+    const getIc = () => ic || (ic = makeInlineCtx(ch));
 
     for (const img of textEl.querySelectorAll('img.ad-inline-img')) {
         const src = active ? resolveInlineSrc(img.dataset.adLabel || '', m, getIc()) : null;
         if (src) { if (img.getAttribute('src') !== src) img.setAttribute('src', src); }
-        else if (active && !getIc().sprites.length) scheduleInlineSpriteLoad();
+        else if (active && !getIc().sprites.length) scheduleInlineSpriteLoad(ch);
         else img.remove();
     }
     if (!active || !m || m.is_user) return;
@@ -775,7 +870,7 @@ function renderInlineTagsInMes(mesEl) {
                 img.alt = label;
                 img.loading = 'lazy';
                 if (src) img.setAttribute('src', src);
-                else scheduleInlineSpriteLoad();
+                else scheduleInlineSpriteLoad(ch);
                 frag.append(img);
             }
         }
@@ -973,16 +1068,16 @@ const inlineApiPending = new WeakSet();
 async function classifyInlineViaApi(msgId, deferApply = false) {
     const s = getSettings();
     if (!isEnabled() || !s.adInlineEnabled || s.adInlineSource === 'ai') return;
-    const c = curChar();
     const ctx = getContext();
     const targetChat = ctx.chat;
     const m = targetChat?.[msgId];
-    if (!c || !m || !isCharMessage(m, c.ch) || !m.mes || inlineApiPending.has(m)) return;
+    const ch = resolveMessageChar(m);
+    if (!ch || isCharExprDisabled(ch) || !m?.mes || inlineApiPending.has(m)) return;
     if (s.adInlineSource === 'main' && typeof ctx.generateRaw !== 'function') return;
 
     inlineApiPending.add(m);
     try {
-        const { sprites1, sprites2, own } = await loadSpriteSets(c.ch);
+        const { sprites1, sprites2, own } = await loadSpriteSets(ch);
         const { labels1, labels2, avail2 } = buildInlineLabels(s, own, sprites1, sprites2);
         if (!avail2.length) return;
 
@@ -1005,10 +1100,10 @@ async function classifyInlineViaApi(msgId, deferApply = false) {
         if (s.adInlineDropLast && s.adInlineLlmActive === 0 && placements.length >= 2 && placements[placements.length - 1].p >= paras.length) {
             placements.pop();
         }
-        console.log('[PB&J Butter] inline classify:', { msgId, source: s.adInlineSource, parasCount: paras.length, sectionsCount: sections.length, resp, placements });
+        console.log('[PB&J Butter] inline classify:', { msgId, char: ch.name, source: s.adInlineSource, parasCount: paras.length, sectionsCount: sections.length, resp, placements });
         if (!placements.length) return;
 
-        const ic = makeInlineCtx();
+        const ic = makeInlineCtx(ch);
         await Promise.all(placements.map(pl => {
             const src = resolveInlineSrc(pl.label, m, ic);
             return src ? preloadImage(src) : Promise.resolve();
@@ -1047,18 +1142,22 @@ const adClassifyPending = new WeakSet();
 async function classifyAndStampIndependent(msgId, deferApply = false) {
     const s = getSettings();
     if (!isEnabled() || !s.useExpressionsAvatar || (!s.exprToChat && !s.exprToStanding)) return;
-    const c = curChar();
     const ctx = getContext();
     const targetChat = ctx.chat;
     const m = targetChat?.[msgId];
-    if (!c || !m || !isCharMessage(m, c.ch) || !m.mes || adClassifyPending.has(m)) return;
+    const ch = resolveMessageChar(m);
+    if (!ch || isCharExprDisabled(ch) || !m?.mes || adClassifyPending.has(m)) return;
 
     adClassifyPending.add(m);
     try {
-        let activeFolder = s.adFolders[c.ch.avatar];
+        let activeFolder = s.adFolders[ch.avatar];
         if (!activeFolder) {
             const wrap = getPanelWrap();
-            activeFolder = wrap?._adActiveFolder || (await findBaseFolder(c.ch)).baseFolder;
+            const samePanel = wrap?._adTargetAvatar === ch.avatar;
+            activeFolder = (samePanel ? wrap?._adActiveFolder : '')
+                || baseFolderByAvatar.get(ch.avatar)
+                || (await findBaseFolder(ch)).baseFolder;
+            if (activeFolder) baseFolderByAvatar.set(ch.avatar, activeFolder);
         }
         if (!activeFolder) return;
 
@@ -1068,7 +1167,7 @@ async function classifyAndStampIndependent(msgId, deferApply = false) {
         let text = plainMessageText(m);
         const availableLabels = uniqueLabels(sprites);
 
-        const inlineFound = (s.adInlineEnabled && s.adInlineSource === 'ai' && !getInlineFolderOverride())
+        const inlineFound = (s.adInlineEnabled && s.adInlineSource === 'ai' && !getInlineFolderOverride(ch))
             ? parseInlineLabels(m.mes, availableLabels)
             : [];
 
@@ -1110,9 +1209,10 @@ async function classifyAndStampIndependent(msgId, deferApply = false) {
 
         if (getContext().chat !== targetChat || targetChat[msgId] !== m) return;
 
+        const charFallback = getCharFallback(ch);
         let matched = sprites.filter(sp => sp.label === label);
-        if (!matched.length && s.adFallback && s.adFallback !== '#none' && s.adFallback !== '#emoji') {
-            matched = sprites.filter(sp => sp.label === s.adFallback);
+        if (!matched.length && charFallback && charFallback !== '#none' && charFallback !== '#emoji') {
+            matched = sprites.filter(sp => sp.label === charFallback);
         }
         if (!matched.length) return;
 
@@ -1122,8 +1222,11 @@ async function classifyAndStampIndependent(msgId, deferApply = false) {
             if (s.adReroll) {
                 let prevSrc = null;
                 for (let i = msgId - 1; i >= 0; i--) {
-                    if (isCharMessage(targetChat[i], c.ch) && targetChat[i].extra?.expr_avatar) {
-                        prevSrc = targetChat[i].extra.expr_avatar;
+                    const prevM = targetChat[i];
+                    if (!prevM?.extra?.expr_avatar) continue;
+                    const prevCh = resolveMessageChar(prevM);
+                    if (prevCh && prevCh.avatar === ch.avatar) {
+                        prevSrc = prevM.extra.expr_avatar;
                         break;
                     }
                 }
@@ -1143,7 +1246,7 @@ async function classifyAndStampIndependent(msgId, deferApply = false) {
 
         const apply = () => {
             if (getContext().chat !== targetChat || targetChat[msgId] !== m) return;
-            stampExpressionSprite(chosen.path, msgId, m, targetChat);
+            stampExpressionSprite(chosen.path, msgId, m, targetChat, ch);
             renderInlineTagsById(msgId);
         };
         if (deferApply) return apply;
@@ -1269,10 +1372,10 @@ function applyCeFolderOverride(folderPath, openPreview = false) {
     }
 
     const s = getSettings();
-    const c = curChar();
-    if (c) {
-        if (folderPath) s.adFolders[c.ch.avatar] = folderPath;
-        else delete s.adFolders[c.ch.avatar];
+    const ch = getPanelTargetChar();
+    if (ch) {
+        if (folderPath) s.adFolders[ch.avatar] = folderPath;
+        else delete s.adFolders[ch.avatar];
         saveSettings();
     }
     refreshCeFolderAndFallback();
@@ -1538,6 +1641,90 @@ function fillInlineFolderSelect(wrap, folderOptions, selected, count) {
     }
 }
 
+function renderGroupMemberPicker(wrap) {
+    const box = wrap.querySelector('#ad_group_member_wrap');
+    const listEl = wrap.querySelector('#ad_group_member_list');
+    const toggleEl = wrap.querySelector('#ad_group_char_enable');
+    const toggleTitleEl = wrap.querySelector('#ad_group_char_enable_title');
+    const inlineBadgeEl = wrap.querySelector('#ad_inline_member_badge');
+    if (!box || !listEl) return;
+
+    const groupMode = isGroupChat();
+    box.hidden = !groupMode;
+    if (!groupMode) {
+        if (inlineBadgeEl) { inlineBadgeEl.hidden = true; inlineBadgeEl.textContent = ''; }
+        return;
+    }
+
+    const members = getGroupMembers();
+    const target = getPanelTargetChar();
+    const s = getSettings();
+
+    listEl.replaceChildren();
+    if (!members.length) {
+        const empty = document.createElement('small');
+        empty.className = 'pbj-desc';
+        empty.textContent = 'No members in this group chat.';
+        listEl.append(empty);
+        if (toggleEl) toggleEl.disabled = true;
+        if (toggleTitleEl) toggleTitleEl.textContent = 'Enable expressions for this character';
+        if (inlineBadgeEl) { inlineBadgeEl.hidden = true; inlineBadgeEl.textContent = ''; }
+        return;
+    }
+
+    for (const ch of members) {
+        const active = target && ch.avatar === target.avatar;
+        const disabled = isCharExprDisabled(ch);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pbj-bt-member-chip';
+        if (active) btn.classList.add('pbj-bt-member-active');
+        if (disabled) btn.classList.add('pbj-bt-member-off');
+        const folderHint = s.adFolders[ch.avatar] ? ` (${s.adFolders[ch.avatar]})` : '';
+        btn.title = `${ch.name}${folderHint}${disabled ? ' [Off]' : ''}`;
+
+        const img = document.createElement('img');
+        img.src = defaultAvatarUrl(ch);
+        img.alt = ch.name;
+        img.loading = 'lazy';
+
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = ch.name;
+
+        btn.append(img, nameSpan);
+        if (disabled) {
+            const offIcon = document.createElement('i');
+            offIcon.className = 'fa-solid fa-eye-slash pbj-bt-member-off-icon';
+            btn.append(offIcon);
+        }
+        btn.addEventListener('click', () => {
+            if (selectedGroupAvatar === ch.avatar) return;
+            selectedGroupAvatar = ch.avatar;
+            refreshCeFolderAndFallback();
+        });
+        listEl.append(btn);
+    }
+
+    if (toggleEl) {
+        toggleEl.disabled = !target;
+        toggleEl.checked = target ? !isCharExprDisabled(target) : true;
+    }
+    if (toggleTitleEl) {
+        toggleTitleEl.textContent = target
+            ? `Enable expressions for ${target.name}`
+            : 'Enable expressions for this character';
+    }
+    if (inlineBadgeEl) {
+        if (target) {
+            inlineBadgeEl.textContent = target.name;
+            inlineBadgeEl.hidden = false;
+        } else {
+            inlineBadgeEl.hidden = true;
+            inlineBadgeEl.textContent = '';
+        }
+    }
+}
+
 async function refreshCeFolderAndFallback(forceScan = false) {
     const wrap = getPanelWrap();
     if (!wrap) return;
@@ -1545,23 +1732,29 @@ async function refreshCeFolderAndFallback(forceScan = false) {
     if (!forceScan && !s.useExpressionsAvatar && !isSettingsPanelOpen()) return;
 
     const token = ++ceRefreshToken;
-    const c = curChar();
+    renderGroupMemberPicker(wrap);
+
+    const ch = getPanelTargetChar();
     const statusEl = wrap.querySelector('#ad_ce_folder_status');
     const upBtn = wrap.querySelector('#ad_ce_folder_up');
     const inputEl = wrap.querySelector('#ad_ce_folder_input');
     const fallbackEl = wrap.querySelector('#ad_ce_fallback');
     const inlineFolderEl = wrap.querySelector('#ad_inline_folder');
-    const curFallbackVal = String(s.adFallback || '#none');
+    const curFallbackVal = getCharFallback(ch);
 
-    if (!c) {
+    if (!ch) {
         upBtn.hidden = true;
-        statusEl.textContent = 'Open a character chat to load its folders and images.';
-        wrap._adFolderOptions = [['', 'Please open a character chat first']];
+        const msg = isGroupChat()
+            ? 'Add members to this group chat to configure their expression folders.'
+            : 'Open a character or group chat to load folders and images.';
+        statusEl.textContent = msg;
+        wrap._adFolderOptions = [['', isGroupChat() ? 'No group members found' : 'Please open a chat first']];
         wrap._adSprites = [];
         wrap._adActiveFolder = '';
+        wrap._adTargetAvatar = null;
         renderFolderDropdown(wrap);
         renderCePreviewGrid(wrap, [], '');
-        if (inlineFolderEl) fillSelect(inlineFolderEl, [['', 'Please open a character chat first']], '');
+        if (inlineFolderEl) fillSelect(inlineFolderEl, [['', isGroupChat() ? 'No group members found' : 'Please open a chat first']], '');
         const opts = [['#none', '[ None ]']];
         if (curFallbackVal && curFallbackVal !== '#none' && curFallbackVal !== '#emoji') {
             opts.push([curFallbackVal, curFallbackVal]);
@@ -1571,16 +1764,17 @@ async function refreshCeFolderAndFallback(forceScan = false) {
     }
 
     const [{ baseFolder, groups }, allFolders] = await Promise.all([
-        fetchAllSpriteGroups(c.ch),
+        fetchAllSpriteGroups(ch),
         (forceScan || isSettingsPanelOpen()) ? discoverAllSpriteFolders(forceScan) : (allSpriteFoldersCache || []),
     ]);
     if (token !== ceRefreshToken) return;
 
-    const activeFolder = s.adFolders[c.ch.avatar] || baseFolder;
+    const activeFolder = s.adFolders[ch.avatar] || baseFolder;
     const activeSprites = await fetchFolderSprites(activeFolder);
     if (token !== ceRefreshToken) return;
 
-    statusEl.textContent = `Current folder: ${activeFolder || '(none)'} (${activeSprites.length})`;
+    const charPrefix = isGroupChat() ? `[${ch.name}] ` : '';
+    statusEl.textContent = `${charPrefix}Current folder: ${activeFolder || '(none)'} (${activeSprites.length})`;
     upBtn.hidden = !activeFolder.includes('/');
     const parentRoot = activeFolder.includes('/') ? activeFolder.split('/')[0] : activeFolder;
     inputEl.placeholder = `Enter a subfolder name inside ${parentRoot} (e.g. dress)`;
@@ -1595,7 +1789,7 @@ async function refreshCeFolderAndFallback(forceScan = false) {
 
     for (const f of allFolders) {
         const prefix = f.folder.includes('/') ? '↳ ' : '📁 ';
-        const tag = f.folder === baseFolder ? ' (current character)' : '';
+        const tag = f.folder === baseFolder ? ` (${isGroupChat() ? ch.name : 'current character'})` : '';
         pushOpt(f.folder, `${prefix}${f.folder} (${f.count})${tag}`);
     }
     for (const g of groups) {
@@ -1606,6 +1800,7 @@ async function refreshCeFolderAndFallback(forceScan = false) {
         pushOpt(activeFolder, `📁 ${activeFolder} (${activeSprites.length})`);
     }
 
+    wrap._adTargetAvatar = ch.avatar;
     wrap._adFolderOptions = folderOptions;
     wrap._adActiveFolder = activeFolder;
     renderFolderDropdown(wrap);
@@ -1613,7 +1808,7 @@ async function refreshCeFolderAndFallback(forceScan = false) {
     wrap._adSprites = activeSprites;
     renderCePreviewGrid(wrap, activeSprites, activeFolder);
 
-    const inlineOwn = s.adInlineFolders[c.ch.avatar] || '';
+    const inlineOwn = s.adInlineFolders[ch.avatar] || '';
     const inlineSprites = inlineOwn ? await fetchFolderSprites(inlineOwn) : activeSprites;
     if (token !== ceRefreshToken) return;
     fillInlineFolderSelect(wrap, folderOptions, inlineOwn, inlineSprites.length);
@@ -1833,7 +2028,8 @@ function syncCeControls() {
     if (dropLastEl) dropLastEl.checked = Boolean(s.adInlineDropLast);
 
     const fbEl = wrap.querySelector('#ad_ce_fallback');
-    if ([...fbEl.options].some(o => o.value === s.adFallback)) fbEl.value = s.adFallback;
+    const curFallback = getCharFallback(getPanelTargetChar());
+    if ([...fbEl.options].some(o => o.value === curFallback)) fbEl.value = curFallback;
 
     wrap.querySelector('#ad_ce_filter').checked = Boolean(s.adFilterAvailable);
     wrap.querySelector('#ad_ce_translate').checked = Boolean(s.adTranslate);
@@ -1906,6 +2102,22 @@ const BOXES_HTML = `
     </div>
 
     <div class="pbj-item" id="ad_ce_controls">
+      <div class="pbj-field pbj-bt-group-box" id="ad_group_member_wrap" hidden>
+        <div class="pbj-field-head">
+          <span class="pbj-field-name"><i class="fa-solid fa-users" style="margin-right:4px;"></i>Group Member</span>
+        </div>
+        <small class="pbj-desc">Select a member to choose their expression folder, inline folder, and fallback.</small>
+        <div class="pbj-bt-member-list" id="ad_group_member_list"></div>
+        <div class="pbj-opt pbj-opt-row pbj-bt-member-toggle">
+          <label class="pbj-opt-main" for="ad_group_char_enable">
+            <span class="pbj-opt-title" id="ad_group_char_enable_title">Enable expressions for this character</span>
+          </label>
+          <label class="pbj-switch" for="ad_group_char_enable">
+            <input type="checkbox" id="ad_group_char_enable" checked><span class="pbj-slider"></span>
+          </label>
+        </div>
+      </div>
+
       <div class="pbj-field">
         <div class="pbj-field-head">
           <span class="pbj-field-name">Image Folder</span>
@@ -2077,7 +2289,7 @@ const BOXES_HTML = `
 
         <div class="pbj-field">
           <div class="pbj-field-head">
-            <label class="pbj-field-name" for="ad_inline_folder">Image Folder</label>
+            <label class="pbj-field-name" for="ad_inline_folder">Image Folder <small class="pbj-bt-member-badge" id="ad_inline_member_badge" hidden></small></label>
             <button type="button" class="pbj-reset pbj-edit-btn" id="ad_inline_folder_info_btn"
                     title="Show details" aria-label="Show details" aria-expanded="false">
               <i class="fa-solid fa-circle-info"></i>
@@ -2283,29 +2495,46 @@ function bindPanel(wrap) {
     };
     byId('ad_ce_refresh').addEventListener('click', onRefresh);
 
+    byId('ad_group_char_enable')?.addEventListener('change', (e) => {
+        const ch = getPanelTargetChar();
+        if (!ch) return;
+        const st = getSettings();
+        if (e.target.checked) delete st.adDisabledChars[ch.avatar];
+        else st.adDisabledChars[ch.avatar] = true;
+        saveSettings();
+        invalidateExprCache();
+        renderGroupMemberPicker(wrap);
+        applyChatAvatars();
+        updateStandingView();
+        renderAllInlineTags();
+        refreshInlinePrompt();
+    });
+
     byId('ad_ce_folder_up').addEventListener('click', () => {
         const cur = wrap._adActiveFolder || '';
         if (!cur.includes('/')) return;
         const parent = cur.split('/')[0];
-        const c = curChar();
-        const base = c ? getBaseFolderCandidates(c.ch).roots[0] : '';
+        const ch = getPanelTargetChar();
+        const base = ch ? getBaseFolderCandidates(ch).roots[0] : '';
         applyCeFolderOverride(parent === base ? '' : parent, true);
     });
 
     byId('ad_ce_all_folders').addEventListener('change', (e) => {
         const val = String(e.target.value || '');
         if (!val) return;
-        const c = curChar();
-        const base = c ? getBaseFolderCandidates(c.ch).roots[0] : '';
+        const ch = getPanelTargetChar();
+        const base = ch ? getBaseFolderCandidates(ch).roots[0] : '';
         applyCeFolderOverride(val === base ? '' : val, true);
     });
 
     const handleCeFolderApply = async () => {
-        const c = curChar();
+        const ch = getPanelTargetChar();
         const msg = byId('ad_ce_folder_msg');
         msg.hidden = true;
-        if (!c) {
-            msg.textContent = 'Please open a character chat first.';
+        if (!ch) {
+            msg.textContent = isGroupChat()
+                ? 'Please select a group member first.'
+                : 'Please open a character or group chat first.';
             msg.hidden = false;
             return;
         }
@@ -2319,7 +2548,7 @@ function bindPanel(wrap) {
             return;
         }
 
-        const { baseFolder } = await fetchAllSpriteGroups(c.ch);
+        const { baseFolder } = await fetchAllSpriteGroups(ch);
         const curRoot = (wrap._adActiveFolder || baseFolder || '').split('/')[0];
         const foundTargets = [];
         const notFound = [];
@@ -2454,12 +2683,12 @@ function bindPanel(wrap) {
     bindPromptSet('inlineLlm', 'ad_inline_llm_reset');
     bindToggle('ad_inline_droplast', 'adInlineDropLast');
     byId('ad_inline_folder').addEventListener('change', async (e) => {
-        const c = curChar();
-        if (!c) return;
+        const ch = getPanelTargetChar();
+        if (!ch) return;
         const val = String(e.target.value || '');
         const st = getSettings();
-        if (val) st.adInlineFolders[c.ch.avatar] = val;
-        else delete st.adInlineFolders[c.ch.avatar];
+        if (val) st.adInlineFolders[ch.avatar] = val;
+        else delete st.adInlineFolders[ch.avatar];
         saveSettings();
         if (val) { try { await fetchFolderSprites(val); } catch { /* ignore */ } }
         refreshCeFolderAndFallback();
@@ -2469,7 +2698,15 @@ function bindPanel(wrap) {
 
     // Default / Fallback Expression
     byId('ad_ce_fallback').addEventListener('change', (e) => {
-        getSettings().adFallback = String(e.target.value);
+        const val = String(e.target.value);
+        const st = getSettings();
+        const ch = getPanelTargetChar();
+        if (ch) {
+            st.adFallbacks[ch.avatar] = val;
+        }
+        if (!isGroupChat()) {
+            st.adFallback = val;
+        }
         saveSettings();
     });
     byId('ad_ce_fb_refresh').addEventListener('click', onRefresh);
@@ -2529,9 +2766,11 @@ export function init() {
 
     // Peanut 및 공통 아바타 적용기와 연동할 브릿지 등록
     registerButterBridge({
-        getExprAvatarPath: (m) => {
+        getExprAvatarPath: (m, ch = null) => {
             if (!isEnabled()) return null;
             const st = getSettings();
+            const target = ch || resolveMessageChar(m);
+            if (target && isCharExprDisabled(target)) return null;
             if (st.useExpressionsAvatar && st.exprToChat && m?.extra?.expr_avatar) {
                 return toZoomSafePath(m.extra.expr_avatar);
             }
@@ -2546,8 +2785,7 @@ export function init() {
     mountSettingsPanel();
 
     const syncCharIfNeeded = () => {
-        const c = curChar();
-        const key = c ? c.ch.avatar : null;
+        const key = getChatContextKey();
         if (key !== lastCharKey) {
             lastCharKey = key;
             invalidateExprCache();
@@ -2584,10 +2822,10 @@ export function init() {
             syncCharIfNeeded();
 
             const st = getSettings();
-            const c = curChar();
             const targetChat = getContext().chat;
             const targetMsg = targetChat?.[id];
-            const isTargetChar = c && targetMsg && isCharMessage(targetMsg, c.ch);
+            const targetChar = resolveMessageChar(targetMsg);
+            const isTargetChar = Boolean(targetChar && !isCharExprDisabled(targetChar));
 
             const willClassifyAvatar = Boolean(st.useExpressionsAvatar && (st.exprToChat || st.exprToStanding) && !targetMsg?.extra?.expr_avatar);
             const hasInlineAlready = Boolean(targetMsg?.extra?.inline_label || /\[expr:/i.test(String(targetMsg?.mes || '')));
@@ -2671,6 +2909,7 @@ export function init() {
             if (!isEnabled()) return;
             holdingMsgIds.clear();
             inlineLoadTried.clear();
+            selectedGroupAvatar = null;
             invalidateExprCache();
             syncCharIfNeeded();
             clearTimeout(chatChangeTimer);
@@ -2686,12 +2925,16 @@ export function init() {
         });
     }
 
-    for (const name of ['APP_READY', 'CHARACTER_EDITED']) {
+    for (const name of ['APP_READY', 'CHARACTER_EDITED', 'GROUP_UPDATED']) {
         if (event_types?.[name]) {
             eventSource.on(event_types[name], () => {
                 if (!isEnabled()) return;
                 if (name === 'APP_READY' && (getSettings().useExpressionsAvatar || getSettings().exprToStanding)) {
                     disableBuiltinExpressions();
+                }
+                if (name === 'GROUP_UPDATED') {
+                    syncCharIfNeeded();
+                    refreshCeFolderAndFallback();
                 }
                 applyChatAvatars();
                 updateStandingView();
