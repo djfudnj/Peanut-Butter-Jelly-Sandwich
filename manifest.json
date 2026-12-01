@@ -1,6 +1,6 @@
 {
     "display_name": "PB&J Sandwich",
-    "loading_order": 100,
+    "loading_order": 1,
     "requires": [],
     "optional": [],
     "generate_interceptor": "pbjInterceptor",

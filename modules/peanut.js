@@ -19,6 +19,7 @@ import {
     escapeHtml,
     fetchAllSpriteGroups,
     fetchFolderSprites,
+    getImgAvatarMeta,
     hasAppliedCustomImg,
     isButterHolding,
     isCharMessage,
@@ -907,7 +908,7 @@ function applyCardListAvatars(roots = null) {
     const byAvatar = getCharByAvatarMap(chars);
 
     const resolveChar = ($el, $img) => {
-        const cachedKey = $img.data('alterdesc-char');
+        const cachedKey = getImgAvatarMeta($img)?.charKey;
         if (cachedKey && byAvatar.has(cachedKey)) return byAvatar.get(cachedKey);
 
         const $holder = $el.closest('[data-chid],[chid]');
@@ -931,9 +932,10 @@ function applyCardListAvatars(roots = null) {
 
     const updateCardImg = ($img, ch) => {
         const p = applyToCard ? getCharAlterPath(ch) : null;
+        const meta = getImgAvatarMeta($img);
         if (p) {
             setImgAvatar($img, p, null, ch.avatar);
-        } else if ($img.data('alterdesc-applied') && $img.data('alterdesc-char') === ch.avatar) {
+        } else if (meta?.applied && meta.charKey === ch.avatar) {
             setImgAvatar($img, null, defaultAvatarUrl(ch), ch.avatar);
         }
     };

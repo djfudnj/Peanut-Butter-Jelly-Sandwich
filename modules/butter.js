@@ -1,15 +1,16 @@
 // butter.js - Butter (PB&J Character Expressions + Inline Expression + Expression Settings)
 // 하는 일:
-//   1) AI 메시지 감정·장면 자동 분류 (Local / Main API / Extra Direct API)
+//   1) AI 메시지 감정·장면 자동 분류 (Local / Main API / Secondary API)
 //   2) 분류된 이미지를 채팅 프사 및 스탠딩/VN 영역(#expression-holder)에 표시
 //   3) 인라인 감정표현 이미지 ([expr:LABEL] 태그 또는 별도 API 구간 분할 분류)
 //   4) 캐릭터별 이미지 폴더 선택, 하위 폴더 추가, 미리보기 및 이름변경/삭제 모달
 // 설정 키: getAllSettings().butter
-// 의존: settings.js, pb-shared.js
+// 의존: settings.js, pb-shared.js, butterknife.js
 
 import { getContext } from '../../../../extensions.js';
 import { oai_settings } from '../../../../openai.js';
 import { getAllSettings, saveSettings } from './settings.js';
+import { registerInterceptor } from './butterknife.js';
 import {
     addPeanutSubfolder,
     applyChatAvatars,
@@ -999,7 +1000,9 @@ async function classifyInlineViaApi(msgId, deferApply = false) {
         if (getContext().chat !== targetChat || targetChat[msgId] !== m) return;
 
         const placements = parseSectionSlotResponse(resp, labels2, sections);
-        if (s.adInlineDropLast && s.adInlineLlmActive === 0 && placements.length >= 2) placements.pop();
+        if (s.adInlineDropLast && s.adInlineLlmActive === 0 && placements.length >= 2 && placements[placements.length - 1].p >= paras.length) {
+            placements.pop();
+        }
         console.log('[PB&J Butter] inline classify:', { msgId, source: s.adInlineSource, parasCount: paras.length, sectionsCount: sections.length, resp, placements });
         if (!placements.length) return;
 
@@ -1945,10 +1948,10 @@ const BOXES_HTML = `
           <option value="99">[ None ]</option>
           <option value="0">Local</option>
           <option value="2">Main API</option>
-          <option value="direct">Extra API (Direct)</option>
+          <option value="direct">Secondary API</option>
         </select>
       </div>
-      <small class="pbj-desc" id="ad_ce_local_note" hidden>The Local model only classifies the default 28 English emotions, so custom or location images are not recognized. To use custom images, please choose Main API or a separate API.</small>
+      <small class="pbj-desc" id="ad_ce_local_note" hidden>The Local model only classifies the default 28 English emotions, so custom or location images are not recognized. To use custom images, please choose Main API or Secondary API.</small>
 
       <div class="pbj-modes" id="ad_direct_api_sub" style="padding-left:0;" hidden>
         <label class="pbj-field" for="ad_direct_provider">
@@ -1983,7 +1986,7 @@ const BOXES_HTML = `
             </button>
           </span>
         </div>
-        <small class="pbj-desc" id="ad_llm_prompt_info" hidden>The instruction sent to the LLM (Main API / Extra API only) every time an AI message arrives. The LLM reads that message and answers with one image label from your folder, and the matching image becomes the avatar. You can keep several prompts and switch between them with the number tabs; only the selected one is used.</small>
+        <small class="pbj-desc" id="ad_llm_prompt_info" hidden>The instruction sent to the LLM (Main API / Secondary API only) every time an AI message arrives. The LLM reads that message and answers with one image label from your folder, and the matching image becomes the avatar. You can keep several prompts and switch between them with the number tabs; only the selected one is used.</small>
         <div id="ad_llm_tabs"></div>
         <textarea id="ad_llm_prompt" class="text_pole" rows="3"></textarea>
         <small class="pbj-desc pbj-bt-vars">Available variable: <code>{{label1}}</code></small>
@@ -2026,7 +2029,7 @@ const BOXES_HTML = `
           <select id="ad_inline_source" class="text_pole">
             <option value="ai">Sent with the prompt (no extra request)</option>
             <option value="main">Main API (extra request)</option>
-            <option value="direct">Extra API (Direct) (extra request)</option>
+            <option value="direct">Secondary API (extra request)</option>
           </select>
         </div>
 
@@ -2106,7 +2109,7 @@ const BOXES_HTML = `
               <input type="checkbox" id="ad_inline_droplast"><span class="pbj-slider"></span>
             </label>
           </div>
-          <small class="pbj-desc" id="ad_inline_droplast_desc" hidden>이미지가 2개 이상일 때 본문에 삽입되지 않고 최하단에 붙어서 나오는 이미지를 삭제합니다.</small>
+          <small class="pbj-desc" id="ad_inline_droplast_desc" hidden>When there are 2 or more images, removes the trailing image attached at the very bottom rather than inserted within the text.</small>
           <textarea id="ad_inline_llm_prompt" class="text_pole" rows="3"></textarea>
           <small class="pbj-desc pbj-bt-vars">Available variables: <code>{{label1}}</code>, <code>{{label2}}</code></small>
         </div>
@@ -2182,7 +2185,7 @@ const BOXES_HTML = `
         <span class="pbj-opt-title">Instant reveal with expressions (No-streaming)</span>
         <span class="pbj-switch"><input type="checkbox" id="ad_ce_prereveal"><span class="pbj-slider"></span></span>
       </label>
-      <small class="pbj-desc">When streaming is off, holds the message appearance until extra API emotion &amp; inline images are fully loaded, showing the finished message with low flicker.</small>
+      <small class="pbj-desc">When streaming is off, holds the message appearance until emotion &amp; inline images are fully loaded, showing the finished message with low flicker.</small>
     </div>
 
     <small class="pbj-desc pbj-hint">Click to expand: expression filter, English translation, multiple sprites, re-roll, instant reveal.</small>
@@ -2634,40 +2637,24 @@ export function init() {
         });
     }
 
-    // 생성 시작 직전 인라인 프롬프트 주입
-    if (event_types?.GENERATION_STARTED) {
-        eventSource.on(event_types.GENERATION_STARTED, async (type, params, dryRun) => {
-            if (dryRun) return;
-            await refreshInlinePrompt(true);
-        });
-    }
-
-    // AI 전송 프롬프트에서 과거 [expr:...] 태그 제거
-    if (event_types?.CHAT_COMPLETION_PROMPT_READY) {
-        eventSource.on(event_types.CHAT_COMPLETION_PROMPT_READY, (data) => {
-            if (!Array.isArray(data?.chat)) return;
-            for (const msg of data.chat) {
-                if (!msg || msg.role === 'system') continue;
-                if (typeof msg.content === 'string') {
-                    if (/\[expr:/i.test(msg.content)) msg.content = stripInlineTags(msg.content);
-                } else if (Array.isArray(msg.content)) {
-                    for (const part of msg.content) {
-                        if (part?.type === 'text' && typeof part.text === 'string' && /\[expr:/i.test(part.text)) {
-                            part.text = stripInlineTags(part.text);
-                        }
-                    }
+    // 생성 직전 인터셉터 (butterknife.js): 과거 [expr:...] 태그 제거 + 인라인 프롬프트 주입
+    registerInterceptor(async (chat, _contextSize, _abort, type) => {
+        if (Array.isArray(chat)) {
+            for (const msg of chat) {
+                if (typeof msg?.mes === 'string' && /\[expr:/i.test(msg.mes)) {
+                    msg.mes = stripInlineTags(msg.mes);
                 }
             }
-        });
-    }
-    if (event_types?.GENERATE_AFTER_COMBINE_PROMPTS) {
-        eventSource.on(event_types.GENERATE_AFTER_COMBINE_PROMPTS, (data) => {
-            if (typeof data?.prompt !== 'string' || !/\[expr:/i.test(data.prompt)) return;
-            data.prompt = data.prompt.replace(INLINE_TAG_RE, (full, inner) => {
-                return String(inner || '').trim().toUpperCase() === 'LABEL' ? full : '';
-            }).replace(/\n{3,}/g, '\n\n');
-        });
-    }
+        }
+        if (type === 'quiet' || type === 'impersonate') {
+            const c = getContext();
+            if (typeof c.setExtensionPrompt === 'function') {
+                c.setExtensionPrompt(INLINE_PROMPT_ID, '', 1, 0, false, 0);
+            }
+            return;
+        }
+        await refreshInlinePrompt(true);
+    });
 
     if (event_types?.CHAT_CHANGED) {
         let chatChangeTimer = null;

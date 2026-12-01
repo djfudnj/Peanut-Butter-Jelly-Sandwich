@@ -1129,8 +1129,8 @@ function bindPanel(wrap) {
     });
 
     const c = ctx();
-    const chatChanged = c.eventTypes?.CHAT_CHANGED ?? 'chat_id_changed';
-    const appReady = c.eventTypes?.APP_READY ?? 'app_ready';
+    const chatChanged = c.event_types?.CHAT_CHANGED ?? c.eventTypes?.CHAT_CHANGED ?? 'chat_id_changed';
+    const appReady = c.event_types?.APP_READY ?? c.eventTypes?.APP_READY ?? 'app_ready';
     c.eventSource?.on(chatChanged, refreshTarget);
     c.eventSource?.on(appReady, refreshTarget);
     tab?.addEventListener('click', refreshTarget);
@@ -1182,6 +1182,6 @@ export function init() {
     buildPanel();
     registerInterceptor(onGenerate); // 캐릭터별 토글을 새로고침 없이 즉시 반영하려면 인터셉터는 항상 등록
     const c = ctx();
-    const msgReceived = c.eventTypes?.MESSAGE_RECEIVED ?? 'message_received';
+    const msgReceived = c.event_types?.MESSAGE_RECEIVED ?? c.eventTypes?.MESSAGE_RECEIVED ?? 'message_received';
     c.eventSource?.on(msgReceived, onMessageReceived);
 }

@@ -245,20 +245,27 @@ export function hasAppliedCustomImg() {
     return customImgEverApplied;
 }
 
-export function setImgAvatar($img, customPath, defaultSrc, charKey) {
-    if (!$img.length) return;
+const imgAvatarMeta = new WeakMap();
+export function getImgAvatarMeta(imgOrJq) {
+    const el = imgOrJq instanceof Element ? imgOrJq : imgOrJq?.[0];
+    return el ? (imgAvatarMeta.get(el) || null) : null;
+}
+
+export function setImgAvatar(imgOrJq, customPath, defaultSrc, charKey) {
+    const el = imgOrJq instanceof Element ? imgOrJq : imgOrJq?.[0];
+    if (!el) return;
+    const meta = imgAvatarMeta.get(el);
     if (customPath) {
         customImgEverApplied = true;
-        if ($img.attr('src') !== customPath) $img.attr('src', customPath);
-        $img.data('alterdesc-applied', true);
-        $img.data('alterdesc-char', charKey);
-    } else if ($img.data('alterdesc-applied') && $img.data('alterdesc-char') === charKey) {
-        if ($img.attr('src') !== defaultSrc) $img.attr('src', defaultSrc);
-        $img.data('alterdesc-applied', false);
+        if (el.getAttribute('src') !== customPath) el.setAttribute('src', customPath);
+        imgAvatarMeta.set(el, { applied: true, charKey });
+    } else if (meta?.applied && meta.charKey === charKey) {
+        if (el.getAttribute('src') !== defaultSrc) el.setAttribute('src', defaultSrc);
+        meta.applied = false;
     }
 }
 
-export function applyMessageElementAvatar(mesEl, c, chat) {
+export function applyMessageElementAvatar(mesEl, c, chat, defaultSrc = defaultAvatarUrl(c.ch)) {
     const idAttr = mesEl.getAttribute('mesid');
     if (idAttr === null) return;
     const m = chat[Number(idAttr)];
@@ -269,9 +276,8 @@ export function applyMessageElementAvatar(mesEl, c, chat) {
     if (!targetPath) {
         targetPath = peanutBridge?.getAlterAvatarPath?.(m, c.ch) || null;
     }
-    const defaultSrc = defaultAvatarUrl(c.ch);
     const imgEl = mesEl.querySelector('.avatar img');
-    if (imgEl) setImgAvatar($(imgEl), targetPath, defaultSrc, c.ch.avatar);
+    if (imgEl) setImgAvatar(imgEl, targetPath, defaultSrc, c.ch.avatar);
 }
 
 export function applyMessageAvatarById(msgId) {
@@ -283,16 +289,48 @@ export function applyMessageAvatarById(msgId) {
     applyMessageElementAvatar(mesEl, c, chat);
 }
 
-export function applyChatAvatars(targetMesEls = null) {
-    const c = curChar();
-    const chat = getContext().chat;
-    if (!c || !chat) return;
-    if (targetMesEls && peanutBridge?.isStateStale?.(c.ch.avatar)) return;
+let fullAvatarScanRaf = 0;
+let appliedMesInFrame = null;
 
-    const list = targetMesEls || document.querySelectorAll('#chat .mes');
-    for (let i = 0; i < list.length; i++) {
-        applyMessageElementAvatar(list[i], c, chat);
+function markAppliedInFrame(el) {
+    if (!appliedMesInFrame) {
+        appliedMesInFrame = new WeakSet();
+        requestAnimationFrame(() => { appliedMesInFrame = null; });
     }
+    appliedMesInFrame.add(el);
+}
+
+export function applyChatAvatars(targetMesEls = null) {
+    if (targetMesEls) {
+        const c = curChar();
+        const chat = getContext().chat;
+        if (!c || !chat) return;
+        if (peanutBridge?.isStateStale?.(c.ch.avatar)) return;
+
+        const defaultSrc = defaultAvatarUrl(c.ch);
+        for (let i = 0; i < targetMesEls.length; i++) {
+            const el = targetMesEls[i];
+            if (appliedMesInFrame?.has(el)) continue;
+            applyMessageElementAvatar(el, c, chat, defaultSrc);
+            markAppliedInFrame(el);
+        }
+        return;
+    }
+
+    // 전체 스캔은 같은 프레임 내 중복 호출(Peanut + Butter 동시 이벤트)을 rAF 1회로 병합
+    if (fullAvatarScanRaf) return;
+    fullAvatarScanRaf = requestAnimationFrame(() => {
+        fullAvatarScanRaf = 0;
+        const c = curChar();
+        const chat = getContext().chat;
+        if (!c || !chat) return;
+
+        const defaultSrc = defaultAvatarUrl(c.ch);
+        const list = document.querySelectorAll('#chat .mes');
+        for (let i = 0; i < list.length; i++) {
+            applyMessageElementAvatar(list[i], c, chat, defaultSrc);
+        }
+    });
 }
 
 export async function fetchAllSpriteGroups(ch) {
