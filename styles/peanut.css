@@ -1,4 +1,228 @@
-/* Peanut - 캐릭터 alter 전용 스타일 (공통 패널 스타일은 ../style.css 에 있음)
-   style.css 의 @import 가 맨 위에서 불려서, 공통 규칙과 같은 우선순위면 공통 쪽이 이긴다.
-   그래서 이 모듈 안에서만 쓰는 규칙은 #pbj-panel-peanut 아래로 범위를 좁혀 쓴다.
-   예) #pbj-panel-peanut .pbj-something { ... } */
+/* Peanut - 캐릭터/페르소나 Alter Descriptions + Alter Avatar 전용 스타일
+   (공통 패널 스타일은 ../style.css 에 있음) */
+
+/* ===== Alter 탭 바 (캐릭터 / 페르소나 디스크립션 위) ===== */
+#alterdesc_row,
+#alterdesc_persona_row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 4px 0;
+    font-size: 0.8em;
+}
+
+.alterdesc-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+}
+
+.alterdesc-scroller {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    min-width: 0;
+    max-width: 140px;
+    padding: 2px;
+    scrollbar-width: none;
+}
+.alterdesc-scroller::-webkit-scrollbar { display: none; }
+
+/* 동그라미 숫자 버튼 (Peanut 탭 바 & Butter 프롬프트 탭 공용) */
+.alterdesc-dot {
+    flex: 0 0 auto;
+    width: 21px;
+    height: 21px;
+    border-radius: 50%;
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.78em;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    user-select: none;
+    color: var(--SmartThemeBodyColor, #ddd);
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--SmartThemeBorderColor, #777);
+    transition: background 0.15s, transform 0.1s, border-color 0.15s;
+}
+.alterdesc-dot:hover {
+    background: rgba(255, 255, 255, 0.16);
+    transform: scale(1.08);
+}
+.alterdesc-dot.alterdesc-active {
+    background: var(--SmartThemeQuoteColor, #4a9eff);
+    border-color: var(--SmartThemeQuoteColor, #4a9eff);
+    color: #111;
+}
+.alterdesc-add {
+    border-style: dashed;
+    opacity: 0.75;
+}
+.alterdesc-add:hover { opacity: 1; }
+
+.alterdesc-info {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+.alterdesc-thumb {
+    width: 21px;
+    height: 21px;
+    object-fit: cover;
+    border-radius: 50%;
+    border: 1px solid var(--SmartThemeBorderColor, #888);
+    cursor: pointer;
+    flex: 0 0 auto;
+}
+.alterdesc-thumb:hover {
+    border-color: var(--SmartThemeQuoteColor, #4a9eff);
+}
+
+/* 현재 탭 이름 / 이름 수정 */
+.alterdesc-name {
+    font-weight: 600;
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.alterdesc-edit {
+    cursor: pointer;
+    opacity: 0.6;
+    font-size: 0.9em;
+    padding: 3px;
+}
+.alterdesc-edit:hover { opacity: 1; }
+.alterdesc-name-input {
+    height: 21px;
+    padding: 0 7px;
+    margin: 0 !important;
+    width: 132px;
+    font-size: 1em;
+}
+
+/* 삭제 버튼 (.alterdesc-dot 뒤에 있어야 함) */
+.alterdesc-del {
+    margin-left: auto;
+    opacity: 0.7;
+}
+.alterdesc-del:hover {
+    opacity: 1;
+    border-color: #e55;
+    color: #e55;
+}
+
+/* ===== 프사 피커 모달 ===== */
+#alterdesc_picker {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    background: rgba(0, 0, 0, 0.6);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.alterdesc-picker-box {
+    background: var(--SmartThemeBlurTintColor, #222);
+    color: var(--SmartThemeBodyColor, #eee);
+    border: 1px solid var(--SmartThemeBorderColor, #888);
+    border-radius: 10px;
+    padding: 12px;
+    width: min(560px, 92vw);
+    max-height: 80vh;
+    overflow-y: auto;
+}
+.alterdesc-picker-title { font-weight: bold; margin-bottom: 8px; }
+.alterdesc-sub-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+.alterdesc-sub-bar input {
+    flex: 1;
+    min-width: 0;
+    margin: 0 !important;
+    height: 30px;
+    padding: 0 8px;
+    font-size: 0.9em;
+}
+.alterdesc-sub-btn {
+    flex: 0 0 auto;
+    padding: 4px 10px;
+    height: 30px;
+    border-radius: 6px;
+    border: 1px solid var(--SmartThemeBorderColor, #888);
+    background: rgba(255, 255, 255, 0.08);
+    color: inherit;
+    cursor: pointer;
+    font-size: 0.85em;
+}
+.alterdesc-sub-btn:hover { background: rgba(255, 255, 255, 0.18); }
+.alterdesc-sub-msg {
+    font-size: 0.82em;
+    color: #f88;
+    margin-bottom: 6px;
+}
+.alterdesc-sub-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-bottom: 8px;
+}
+.alterdesc-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 12px;
+    border: 1px solid var(--SmartThemeBorderColor, #777);
+    background: rgba(255, 255, 255, 0.07);
+    font-size: 0.8em;
+}
+.alterdesc-chip-del {
+    cursor: pointer;
+    opacity: 0.7;
+}
+.alterdesc-chip-del:hover { opacity: 1; color: #f77; }
+.alterdesc-section-title {
+    font-size: 0.85em;
+    font-weight: 600;
+    opacity: 0.85;
+    margin: 12px 0 6px;
+    padding-bottom: 3px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.15);
+}
+.alterdesc-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(90px, 1fr));
+    gap: 8px;
+}
+.alterdesc-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 6px;
+    border: 1px solid var(--SmartThemeBorderColor, #888);
+    border-radius: 8px;
+    cursor: pointer;
+    text-align: center;
+    font-size: 0.8em;
+    word-break: break-all;
+}
+.alterdesc-cell:hover { outline: 2px solid var(--SmartThemeQuoteColor, #4a9eff); }
+.alterdesc-cell img { width: 100%; height: 90px; object-fit: contain; }
+.alterdesc-picker-empty { margin-top: 10px; opacity: 0.8; font-size: 0.9em; }
+
+#pbj-peanut-settings .pbj-radio-title {
+    display: block;
+}

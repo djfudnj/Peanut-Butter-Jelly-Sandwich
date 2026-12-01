@@ -36,8 +36,8 @@ const ICONS = {
 };
 
 const MODULES = [
-    { key: 'peanut', icon: ICONS.peanut, tab: 'Peanut', title: 'Peanut - 캐릭터 alter',   desc: '캐릭터별 alter 프사 + 디스크립션' },
-    { key: 'butter', icon: ICONS.butter, tab: 'Butter', title: 'Butter - 프리필',         desc: '프리필 관리' },
+    { key: 'peanut', icon: ICONS.peanut, tab: 'Peanut', title: 'Peanut :: Alter Descriptions', desc: 'Alter Descriptions, Alter Avatars & Persona Alters' },
+    { key: 'butter', icon: ICONS.butter, tab: 'Butter', title: 'Butter :: Expressions',        desc: 'Character expressions, standing/VN mode & inline expression images' },
     { key: 'jelly',  icon: ICONS.jelly,  tab: 'Jelly',  title: 'Jelly :: Binder',         desc: 'Bind theme, connection, background, QR & CSS (applies to this character only)', perTarget: true },
     { key: 'toast',  icon: ICONS.toast,  tab: 'Toast',  title: 'Toast :: Tikitaka',       desc: 'Settings for real-time tikitaka (applies to this character only)', perTarget: true },
     { key: 'crust',  icon: ICONS.crust,  tab: 'Crust',  title: 'Crust :: Misc Tools',     desc: 'Inspect & manage chat/global variables and prompt injections' },

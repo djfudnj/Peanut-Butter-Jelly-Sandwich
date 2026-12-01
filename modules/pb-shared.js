@@ -1,0 +1,335 @@
+// pb-shared.js - Peanut(얼터)과 Butter(감정표현)가 함께 쓰는 공통 유틸 & 아바타 브릿지
+import { getContext } from '../../../../extensions.js';
+
+export const CHAT_SAVE_DELAY_MS = 1000;
+
+/* ---------- 문자열 / 경로 헬퍼 ---------- */
+
+export function safeDecode(str) {
+    if (typeof str !== 'string') return '';
+    try { return decodeURIComponent(str); } catch { return str; }
+}
+
+export function escapeHtml(str) {
+    return String(str ?? '').replace(/[&<>"']/g, (ch) => (
+        { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+    ));
+}
+
+export const trimSlashes = (str) => str.replace(/^\/+|\/+$/g, '');
+export const stripExtension = (name) => name.replace(/\.[^.]+$/, '');
+
+export function safeFolderName(name) {
+    if (typeof name !== 'string') return '';
+    const trimmed = trimSlashes(name.trim());
+    if (!trimmed) return '';
+    if (trimmed.includes('..') || trimmed.includes('\\') || /[\x00-\x1f\x7f]/.test(trimmed)) return '';
+    return trimmed;
+}
+
+// 외부 URL / 내부망 요청 차단: same-origin + /characters/ 경로만 허용
+const safeAvatarPathCache = new Map();
+export function safeAvatarPath(p) {
+    if (typeof p !== 'string' || !p) return null;
+    if (safeAvatarPathCache.has(p)) return safeAvatarPathCache.get(p);
+    let result = null;
+    try {
+        const u = new URL(p, location.origin);
+        if (u.origin === location.origin && u.pathname.startsWith('/characters/')) {
+            result = u.pathname + u.search;
+        }
+    } catch {
+        result = null;
+    }
+    if (safeAvatarPathCache.size >= 500) safeAvatarPathCache.clear();
+    safeAvatarPathCache.set(p, result);
+    return result;
+}
+
+// ST의 프사 확대 핸들러는 src의 마지막 '=' 뒤 문자열에 '/characters/'를 붙여 원본 경로를 만듦
+// (?t=타임스탬프가 있으면 '/characters/타임스탬프'로 깨지므로 ?f=상대경로 형태로 변환)
+const zoomSafePathCache = new Map();
+export function toZoomSafePath(p) {
+    if (typeof p !== 'string' || !p) return null;
+    if (zoomSafePathCache.has(p)) return zoomSafePathCache.get(p);
+    const safe = safeAvatarPath(p);
+    const result = safe
+        ? (() => {
+            const clean = safe.split('?')[0];
+            return `${clean}?f=${clean.slice('/characters/'.length)}`;
+        })()
+        : null;
+    if (zoomSafePathCache.size >= 500) zoomSafePathCache.clear();
+    zoomSafePathCache.set(p, result);
+    return result;
+}
+
+export const fetchWithTimeout = (url, options = {}, timeoutMs = 30000) =>
+    fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
+
+// 동시 네트워크 요청 수 제한 헬퍼 (대량 Promise.all 폭탄 방지)
+export async function runWithConcurrency(items, worker, limit = 5) {
+    const results = new Array(items.length);
+    let idx = 0;
+    const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (idx < items.length) {
+            const cur = idx++;
+            results[cur] = await worker(items[cur], cur);
+        }
+    });
+    await Promise.all(runners);
+    return results;
+}
+
+/* ---------- 캐릭터 / 채팅 헬퍼 ---------- */
+
+export function curChar() {
+    const ctx = getContext();
+    if (ctx.groupId) return null;
+    if (ctx.characterId === undefined || ctx.characterId === null) return null;
+    const ch = ctx.characters?.[ctx.characterId];
+    return ch ? { ch, id: ctx.characterId } : null;
+}
+
+// 유저 메시지는 제외. 숨김(is_system) 처리된 캐릭터 메시지는 포함하되 시스템 알림(extra.type)은 제외
+export function isCharMessage(m, ch) {
+    return Boolean(m && !m.is_user && (!m.is_system || (!m.extra?.type && (m.name === ch.name || m.original_avatar === ch.avatar))));
+}
+
+let chatSaveTimer = null;
+export function saveChatSoon() {
+    clearTimeout(chatSaveTimer);
+    chatSaveTimer = setTimeout(() => {
+        try { getContext().saveChat?.(); } catch (e) { console.error(e); }
+    }, CHAT_SAVE_DELAY_MS);
+}
+
+/* ---------- 스프라이트 폴더 조회 & 캐시 ---------- */
+
+export const spriteListCache = new Map(); // folderName -> sprites[]
+
+// 이미지 이름 뒤에 붙은 번호를 떼어 같은 라벨로 묶음 (랜덤 선택 대상)
+// 예) 이미지.jpg / 이미지-2.jpg / 이미지_2.jpg / 이미지.2.jpg / 이미지 2.jpg / 이미지2.jpg / 이미지(2).jpg → "이미지"
+export function normalizeSpriteLabel(label) {
+    const raw = String(label ?? '');
+    const base = raw.replace(/[\s._-]*(?:\(\d+\)|\d+)$/, '').replace(/[\s._-]+$/, '');
+    return base || raw;
+}
+
+export async function fetchFolderSprites(folderName, force = false) {
+    const safe = safeFolderName(folderName);
+    if (!safe) return [];
+    if (!force && spriteListCache.has(safe)) return spriteListCache.get(safe);
+    const ctx = getContext();
+    try {
+        const r = await fetchWithTimeout('/api/sprites/get?name=' + encodeURIComponent(safe), { headers: ctx.getRequestHeaders() }, 12000);
+        if (r.ok) {
+            const j = await r.json();
+            if (Array.isArray(j)) {
+                const list = j.map(sp => ({ ...sp, rawLabel: sp.label, label: normalizeSpriteLabel(sp.label) }));
+                spriteListCache.set(safe, list);
+                return list;
+            }
+        }
+    } catch {
+        // 네트워크 오류/타임아웃도 '이미지 없음'으로 취급
+    }
+    return [];
+}
+
+export function getBaseFolderCandidates(ch) {
+    const ctx = getContext();
+    const avatarBase = stripExtension(ch.avatar || '');
+    const override = ctx.extensionSettings?.expressionOverrides?.find(e => e.name === avatarBase)?.path;
+    const overrideRoot = override ? override.split('/')[0] : null;
+    const nameLower = (ch.name || '').trim().toLowerCase();
+
+    // 캐릭터 겉보기 이름(3글자 이상)이 포함된 다른 캐릭터/폴더 후보도 일부 탐색 (최대 10개)
+    const related = [];
+    if (nameLower.length >= 3 && Array.isArray(ctx.characters)) {
+        for (const other of ctx.characters) {
+            if (!other || related.length >= 10) break;
+            const oName = (other.name || '').trim();
+            const oBase = stripExtension(other.avatar || '');
+            if (oName && oName.toLowerCase().includes(nameLower)) related.push(oName);
+            if (oBase && oBase.toLowerCase().includes(nameLower)) related.push(oBase);
+        }
+    }
+
+    return {
+        override,
+        roots: [...new Set([overrideRoot, ch.name, avatarBase, ...related].map(safeFolderName).filter(Boolean))],
+    };
+}
+
+export async function findBaseFolder(ch) {
+    const { override, roots } = getBaseFolderCandidates(ch);
+    let baseFolder = roots[0] || ch.name || '';
+    let rootSprites = [];
+
+    if (roots.length) {
+        const lists = await runWithConcurrency(roots, (r) => fetchFolderSprites(r));
+        for (let i = 0; i < roots.length; i++) {
+            if (lists[i]?.length) {
+                baseFolder = roots[i];
+                rootSprites = lists[i];
+                break;
+            }
+        }
+    }
+    return { override, baseFolder, rootSprites };
+}
+
+/* ---------- 탭 바 스크롤 공용 헬퍼 ---------- */
+
+export function bindWheelScroll($scroller) {
+    $scroller.on('wheel', (e) => {
+        const oe = e.originalEvent;
+        if (oe && Math.abs(oe.deltaY) > Math.abs(oe.deltaX)) {
+            $scroller[0].scrollLeft += oe.deltaY;
+            e.preventDefault();
+        }
+    });
+}
+
+export function restoreTabScroll(scroller, prevScroll, scrollToEnd) {
+    if (!scroller) return;
+    if (scrollToEnd) {
+        scroller.scrollLeft = scroller.scrollWidth;
+        return;
+    }
+    scroller.scrollLeft = prevScroll;
+    const active = scroller.querySelector('.alterdesc-active');
+    if (!active) return;
+    const left = active.offsetLeft;
+    const right = left + active.offsetWidth;
+    if (left < scroller.scrollLeft) scroller.scrollLeft = left;
+    else if (right > scroller.scrollLeft + scroller.clientWidth) scroller.scrollLeft = right - scroller.clientWidth;
+}
+
+/* ---------- Peanut ↔ Butter 브릿지 ---------- */
+
+let peanutBridge = null;
+let butterBridge = null;
+
+export function registerPeanutBridge(bridge) {
+    peanutBridge = bridge;
+}
+
+export function registerButterBridge(bridge) {
+    butterBridge = bridge;
+}
+
+export function getPeanutSubfoldersAndSlots() {
+    return peanutBridge?.getSubfoldersAndSlots?.() || { subfolders: [], slotNames: [] };
+}
+
+export function addPeanutSubfolder(saveKey) {
+    peanutBridge?.addSubfolder?.(saveKey);
+}
+
+export function isButterHolding(msgId) {
+    return Boolean(butterBridge?.isHolding?.(msgId));
+}
+
+export function defaultAvatarUrl(ch) {
+    if (peanutBridge?.isHiResEnabled?.()) {
+        const enc = encodeURIComponent(ch.avatar);
+        return `/characters/${enc}?f=${enc}`;
+    }
+    return `/thumbnail?type=avatar&file=${encodeURIComponent(ch.avatar)}`;
+}
+
+let customImgEverApplied = false;
+export function hasAppliedCustomImg() {
+    return customImgEverApplied;
+}
+
+export function setImgAvatar($img, customPath, defaultSrc, charKey) {
+    if (!$img.length) return;
+    if (customPath) {
+        customImgEverApplied = true;
+        if ($img.attr('src') !== customPath) $img.attr('src', customPath);
+        $img.data('alterdesc-applied', true);
+        $img.data('alterdesc-char', charKey);
+    } else if ($img.data('alterdesc-applied') && $img.data('alterdesc-char') === charKey) {
+        if ($img.attr('src') !== defaultSrc) $img.attr('src', defaultSrc);
+        $img.data('alterdesc-applied', false);
+    }
+}
+
+export function applyMessageElementAvatar(mesEl, c, chat) {
+    const idAttr = mesEl.getAttribute('mesid');
+    if (idAttr === null) return;
+    const m = chat[Number(idAttr)];
+    if (!isCharMessage(m, c.ch)) return;
+
+    // 우선순위: Butter 감정표현 프사 > Peanut 얼터 프사 > 기본 아바타
+    let targetPath = butterBridge?.getExprAvatarPath?.(m) || null;
+    if (!targetPath) {
+        targetPath = peanutBridge?.getAlterAvatarPath?.(m, c.ch) || null;
+    }
+    const defaultSrc = defaultAvatarUrl(c.ch);
+    const imgEl = mesEl.querySelector('.avatar img');
+    if (imgEl) setImgAvatar($(imgEl), targetPath, defaultSrc, c.ch.avatar);
+}
+
+export function applyMessageAvatarById(msgId) {
+    const c = curChar();
+    const chat = getContext().chat;
+    if (!c || !chat) return;
+    const mesEl = document.querySelector(`#chat .mes[mesid="${msgId}"]`);
+    if (!mesEl) return;
+    applyMessageElementAvatar(mesEl, c, chat);
+}
+
+export function applyChatAvatars(targetMesEls = null) {
+    const c = curChar();
+    const chat = getContext().chat;
+    if (!c || !chat) return;
+    if (targetMesEls && peanutBridge?.isStateStale?.(c.ch.avatar)) return;
+
+    const list = targetMesEls || document.querySelectorAll('#chat .mes');
+    for (let i = 0; i < list.length; i++) {
+        applyMessageElementAvatar(list[i], c, chat);
+    }
+}
+
+export async function fetchAllSpriteGroups(ch) {
+    const { override, baseFolder, rootSprites } = await findBaseFolder(ch);
+    const { subfolders: savedSubs, slotNames } = getPeanutSubfoldersAndSlots();
+    const subPaths = new Set();
+
+    if (override && override.includes('/')) {
+        subPaths.add(override);
+    }
+    for (const sub of [...savedSubs, ...slotNames]) {
+        const clean = trimSlashes(sub);
+        if (!clean) continue;
+        if (clean.includes('/')) {
+            subPaths.add(clean);
+        } else {
+            subPaths.add(`${baseFolder}/${clean}`);
+            if (clean !== baseFolder) subPaths.add(clean);
+        }
+    }
+
+    const subResults = await runWithConcurrency(
+        [...subPaths],
+        async (folderPath) => ({
+            folder: folderPath,
+            sprites: await fetchFolderSprites(folderPath),
+        }),
+    );
+
+    const groups = [];
+    if (rootSprites.length) {
+        groups.push({ folder: baseFolder, sprites: rootSprites, isRoot: true });
+    }
+    for (const res of subResults) {
+        if (res.sprites.length) {
+            groups.push({ folder: res.folder, sprites: res.sprites, isRoot: false });
+        }
+    }
+    return { baseFolder, groups };
+}

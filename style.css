@@ -31,6 +31,12 @@
     --pbj-track-off: var(--color-gray-300, #d1d5db);
     --pbj-thumb: var(--color-white, #fff);
     --pbj-strong: var(--font-weight-semibold, 600);
+    --pbj-danger: var(--color-red-500, #ef4444);
+}
+
+/* hidden 속성이 .pbj-desc 등의 display:block 에 지지 않도록 */
+.pbj-settings [hidden] {
+    display: none !important;
 }
 
 /* 테마가 입힌 그림자/필터 제거 (입력창·textarea 제외) */
@@ -170,6 +176,15 @@
     line-height: 1.4;
 }
 
+.pbj-desc code {
+    font-size: 0.92em;
+}
+
+.pbj-warn {
+    color: var(--pbj-danger);
+    opacity: 0.9;
+}
+
 .pbj-mod-head .pbj-head {
     margin: 0 0 calc(var(--pbj-sp) * 0.5);
     font-size: 1em;
@@ -233,6 +248,14 @@
 .pbj-switch input:focus-visible + .pbj-slider {
     outline: 1px solid var(--pbj-accent);
     outline-offset: 1px;
+}
+
+.pbj-switch input:disabled {
+    cursor: not-allowed;
+}
+
+.pbj-switch input:disabled + .pbj-slider {
+    opacity: 0.4;
 }
 
 
@@ -384,6 +407,16 @@
     opacity: 1;
 }
 
+.pbj-edit-btn.pbj-active {
+    color: var(--pbj-accent);
+    opacity: 1;
+}
+
+.pbj-edit-btn:disabled {
+    opacity: 0.3;
+    cursor: not-allowed;
+}
+
 /* ----- 슬라이더 한 줄: 이름 / 슬라이더 / 값 -----
    (label 에 걸린 .inline-drawer-content label 규칙을 이기려고 .pbj-settings 를 붙임) */
 
@@ -421,6 +454,17 @@
     justify-content: space-between;
     gap: calc(var(--pbj-sp) * 3);
     margin: 0 0 var(--pbj-sp);
+    cursor: pointer;
+}
+
+.pbj-settings .pbj-opt-row {
+    cursor: default;
+}
+
+.pbj-opt-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
     cursor: pointer;
 }
 
@@ -484,6 +528,23 @@
 .pbj-settings .pbj-field:not(.pbj-field-row) .pbj-field-name {
     display: block;
     margin-bottom: var(--pbj-sp);
+}
+
+.pbj-field-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: calc(var(--pbj-sp) * 2);
+    margin-bottom: var(--pbj-sp);
+}
+
+.pbj-settings .pbj-field .pbj-field-head .pbj-field-name {
+    margin: 0;
+    font-weight: var(--pbj-strong);
+}
+
+.pbj-field + .pbj-desc {
+    margin-top: var(--pbj-sp);
 }
 
 .pbj-settings .text_pole {
