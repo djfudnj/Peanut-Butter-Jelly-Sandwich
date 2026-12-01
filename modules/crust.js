@@ -35,6 +35,8 @@ function getSettings() {
     return s;
 }
 
+const isEnabled = () => !!getSettings().enabled;
+
 const POS_LABELS = {
     2: 'Before',
     0: 'After',
@@ -287,6 +289,7 @@ let restoreScrollTimer = null;
 
 function scrollChatToBottomOnOpen() {
     cancelScrollWatch?.();
+    if (!isEnabled() || !getSettings().scrollOnChatLoadOnly) return;
     const chatEl = document.getElementById('chat');
     if (!chatEl) return;
 
@@ -310,7 +313,7 @@ function scrollChatToBottomOnOpen() {
     chatEl.addEventListener('pointerdown', stop, { passive: true });
 
     const jump = () => {
-        if (stopped || !getSettings().scrollOnChatLoadOnly) return;
+        if (stopped || !isEnabled() || !getSettings().scrollOnChatLoadOnly) return;
         chatEl.scrollTop = chatEl.scrollHeight;
     };
 
@@ -320,7 +323,7 @@ function scrollChatToBottomOnOpen() {
 }
 
 function suppressAutoScrollForGeneration() {
-    if (!getSettings().scrollOnChatLoadOnly) return;
+    if (!isEnabled() || !getSettings().scrollOnChatLoadOnly) return;
     clearTimeout(restoreScrollTimer);
     restoreScrollTimer = null;
 
@@ -518,6 +521,7 @@ async function confirmOverwrite(name) {
 }
 
 let refreshAllFn = null;
+let syncPollFn = null;
 
 function bindPanel(wrap) {
     const byId = (id) => wrap.querySelector(`#${id}`);
@@ -732,7 +736,7 @@ function bindPanel(wrap) {
     const varBox = wrap.querySelector('.pbj-collapsible');
     let panelVisible = typeof IntersectionObserver !== 'function'; // 미지원 환경은 항상 보이는 것으로 간주
     const isActive = () =>
-        panelVisible && !document.hidden && !varBox.classList.contains('pbj-collapsed');
+        isEnabled() && panelVisible && !document.hidden && !varBox.classList.contains('pbj-collapsed');
 
     // 탭 카운트는 가볍게 항상 갱신 (키 개수만 센다)
     const updateCounts = () => {
@@ -885,11 +889,12 @@ function bindPanel(wrap) {
             pollTimer = null;
         }
     };
+    syncPollFn = syncPoll;
 
     // 탭을 열 때 박스가 펼쳐져 있는 경우에만 최신 상태로 갱신
     const tab = document.querySelector(`.pbj-tab[data-pbj-tab="${KEY}"]`);
     tab?.addEventListener('click', () => {
-        if (!tab.classList.contains('pbj-tab-active')) return;
+        if (!isEnabled() || !tab.classList.contains('pbj-tab-active')) return;
         if (!varBox.classList.contains('pbj-collapsed')) refreshAll(true);
     });
 
@@ -898,7 +903,7 @@ function bindPanel(wrap) {
         new IntersectionObserver((entries) => {
             panelVisible = entries[entries.length - 1].isIntersecting;
             syncPoll();
-            if (panelVisible) refreshAll();
+            if (isEnabled() && panelVisible) refreshAll();
         }).observe(wrap);
     }
 
@@ -908,7 +913,7 @@ function bindPanel(wrap) {
     });
 
     syncPoll();
-    updateCounts();
+    if (isEnabled()) updateCounts();
 }
 
 function buildPanel() {
@@ -945,24 +950,30 @@ export function init() {
     if (initialized) return;
     initialized = true;
 
-    const s = getSettings();
-    if (!s.enabled) return;
-
+    getSettings();
     buildPanel();
 
-    const onChange = () => refreshAllFn?.();
+    const onChange = () => {
+        if (!isEnabled()) return;
+        refreshAllFn?.();
+    };
     const onChatChange = () => {
         restoreAutoScroll(true);
+        if (!isEnabled()) return;
         if (getSettings().scrollOnChatLoadOnly) scrollChatToBottomOnOpen();
         refreshAllFn?.();
-        setTimeout(() => refreshAllFn?.(), 300); // 채팅 로딩 직후 metadata 반영 지연 대비
+        setTimeout(() => { if (isEnabled()) refreshAllFn?.(); }, 300); // 채팅 로딩 직후 metadata 반영 지연 대비
     };
     // 생성 중 페이지를 떠나도 사용자의 auto-scroll 설정이 꺼진 채 저장되지 않도록 복구
     window.addEventListener('pagehide', () => restoreAutoScroll(true));
 
-    const onGenStart = () => suppressAutoScrollForGeneration();
+    const onGenStart = () => {
+        if (!isEnabled()) return;
+        suppressAutoScrollForGeneration();
+    };
     const onGenEnd = () => {
         restoreAutoScroll(false);
+        if (!isEnabled()) return;
         refreshAllFn?.();
     };
 
@@ -978,8 +989,21 @@ export function init() {
         if (event_types[name]) eventSource.on(event_types[name], onChange);
     }
 
+    // 모듈 on/off 스위치 즉시 반영
+    document.addEventListener('pbj:toggle', (e) => {
+        if (e.detail?.key !== KEY) return;
+        if (e.detail.enabled) {
+            syncPollFn?.();
+            refreshAllFn?.(true);
+        } else {
+            cancelScrollWatch?.();
+            restoreAutoScroll(true);
+            syncPollFn?.();
+        }
+    });
+
     // 확장 로드 시 이미 채팅이 열려 있다면 1회 하단 이동
-    if (getSettings().scrollOnChatLoadOnly && hasChat()) {
+    if (isEnabled() && getSettings().scrollOnChatLoadOnly && hasChat()) {
         scrollChatToBottomOnOpen();
     }
 }

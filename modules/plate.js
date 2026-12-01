@@ -43,11 +43,11 @@ const MODULES = [
     { key: 'crust',  icon: ICONS.crust,  tab: 'Crust',  title: 'Crust :: Misc Tools',     desc: 'Inspect & manage chat/global variables and prompt injections' },
 ];
 
-// 하단 안내 문구: 지금 보고 있는 모듈 이름을 넣는다 (카테고리 스위치에만 해당하는 안내)
+// 하단 안내 문구: 캐릭터별 토글 모듈(perTarget)일 때만 표시
 const noteText = (key) => {
     const mod = MODULES.find(m => m.key === key);
     if (mod?.perTarget) return `${mod.tab} is toggled per character and takes effect immediately.`;
-    return `${mod?.tab ?? 'Module'} activation changes take effect after a refresh.`;
+    return '';
 };
 
 // 선택된 탭 글자색: 테마 강조색 밝기에 따라 흰색/검정 (Tavern Helper 의 getSmartThemeQuoteTextColor 와 같은 역할)
@@ -88,10 +88,8 @@ export async function servePlate() {
 
     const cards = MODULES.map(m => {
         const on = m.perTarget ? false : !!pantry[m.key]?.enabled;
-        // 켜진 모듈은 자기 init()에서 이 자리를 자기 설정 UI로 바꿔 넣음
-        const placeholder = on
-            ? '아직 설정이 없어요.'
-            : '꺼져 있어요. 스위치를 켜고 새로고침하면 설정이 나타나요.';
+        // 각 모듈은 init()에서 이 자리를 자기 설정 UI로 바꿔 넣음
+        const placeholder = '아직 설정이 없어요.';
         const inputAttr = m.perTarget ? `data-pbj-target="${m.key}"` : `data-pbj="${m.key}"`;
         return `
         <div class="pbj-mod${m.key === active ? ' pbj-mod-active' : ''}${on ? '' : ' pbj-off'}" data-pbj-card="${m.key}" role="tabpanel">
@@ -121,7 +119,7 @@ export async function servePlate() {
             <div class="pbj-settings pbj-mods" id="pbj-mods">
                 <div class="pbj-tabs" role="tablist">${tabs}</div>
                 ${cards}
-                <small class="pbj-desc pbj-mods-note" id="pbj-mods-note"${active ? '' : ' style="display:none"'}>${active ? noteText(active) : ''}</small>
+                <small class="pbj-desc pbj-mods-note" id="pbj-mods-note"${active && noteText(active) ? '' : ' style="display:none"'}>${active ? noteText(active) : ''}</small>
             </div>
         </div>
     </div>`);
@@ -145,12 +143,13 @@ export async function servePlate() {
                 c.classList.toggle('pbj-mod-active', c.dataset.pbjCard === active);
             });
 
-            note.textContent = active ? noteText(active) : '';
-            note.style.display = active ? '' : 'none';
+            const text = active ? noteText(active) : '';
+            note.textContent = text;
+            note.style.display = text ? '' : 'none';
         });
     });
 
-    // 스위치: 설정 저장 + 카드/탭 흐림 표시 갱신
+    // 스위치: 설정 저장 + 카드/탭 흐림 표시 갱신 + 모듈에 즉시 반영 알림
     root.querySelectorAll('input[data-pbj]').forEach(input => {
         const key = input.dataset.pbj;
         input.addEventListener('change', () => {
@@ -161,6 +160,7 @@ export async function servePlate() {
             card.querySelector('.pbj-mod-body').inert = !checked;
             root.querySelector(`.pbj-tab[data-pbj-tab="${key}"]`).classList.toggle('pbj-tab-off', !checked);
             saveSettings();
+            document.dispatchEvent(new CustomEvent('pbj:toggle', { detail: { key, enabled: checked } }));
         });
     });
 }

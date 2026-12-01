@@ -80,6 +80,8 @@ function getSettings() {
     return s;
 }
 
+const isEnabled = () => !!getSettings().enabled;
+
 /* ---------- 상태 ---------- */
 
 let state = null;      // { active: number, slots: [{ name?, text, avatar: {label,path}|null }], subfolders?: string[] }
@@ -902,7 +904,7 @@ function applyCardListAvatars(roots = null) {
     const chars = ctx.characters;
     if (!Array.isArray(chars) || !chars.length) return;
 
-    const applyToCard = getSettings().applyToCard;
+    const applyToCard = isEnabled() && getSettings().applyToCard;
     if (!hasAppliedCustomImg() && !(applyToCard && chars.some(getCharAlterPath))) return;
 
     const byAvatar = getCharByAvatarMap(chars);
@@ -981,7 +983,7 @@ function applyPreviewAvatar() {
 
     const settings = getSettings();
     const alterPath = toZoomSafePath(state.slots[state.active]?.avatar?.path);
-    const cardPath = settings.applyToCard ? alterPath : null;
+    const cardPath = (isEnabled() && settings.applyToCard) ? alterPath : null;
     const defaultSrc = defaultAvatarUrl(c.ch);
 
     setImgAvatar($(previewEl), cardPath, defaultSrc, c.ch.avatar);
@@ -1168,26 +1170,25 @@ let initialized = false;
 
 export function init() {
     if (initialized) return;
-    const s = getSettings();
-    if (!s.enabled) return;
     initialized = true;
+    const s = getSettings();
 
     // Butter 등 다른 모듈과 연동할 브릿지 등록
     registerPeanutBridge({
         getAlterAvatarPath: (m, ch) => {
-            if (!state || !ch || stateKey !== ch.avatar) return null;
+            if (!isEnabled() || !state || !ch || stateKey !== ch.avatar) return null;
             return getSettings().avatarMode === 'new'
                 ? toZoomSafePath(m.extra?.alter_avatar)
                 : toZoomSafePath(state.slots[state.active]?.avatar?.path);
         },
-        isHiResEnabled: () => Boolean(getSettings().hiResAvatar),
-        isStateStale: (avatar) => stateKey !== avatar,
+        isHiResEnabled: () => isEnabled() && Boolean(getSettings().hiResAvatar),
+        isStateStale: (avatar) => isEnabled() && stateKey !== avatar,
         getSubfoldersAndSlots: () => ({
             subfolders: Array.isArray(state?.subfolders) ? state.subfolders : [],
             slotNames: (state?.slots || []).map(sl => (sl.name || '').trim()).filter(Boolean),
         }),
         addSubfolder: (saveKey) => {
-            if (!state || !saveKey) return;
+            if (!isEnabled() || !state || !saveKey) return;
             state.subfolders = Array.isArray(state.subfolders) ? state.subfolders : [];
             if (!state.subfolders.includes(saveKey)) {
                 state.subfolders.push(saveKey);
@@ -1200,18 +1201,20 @@ export function init() {
     const { eventSource, event_types } = ctx;
 
     mountSettingsPanel();
-    ensureMoreOption();
-    setHiRes(s.hiResAvatar);
-    applyAvatars();
-    syncPersonaIfNeeded();
+    if (isEnabled()) {
+        ensureMoreOption();
+        setHiRes(s.hiResAvatar);
+        applyAvatars();
+        syncPersonaIfNeeded();
+    }
 
     // 디스크립션 직접 편집 → 현재 활성 슬롯에 반영
     $(document).on('input', '#description_textarea', () => {
-        if (syncing || !state) return;
+        if (!isEnabled() || syncing || !state) return;
         const key = stateKey;
         clearTimeout(typeTimer);
         typeTimer = setTimeout(() => {
-            if (key !== stateKey || curChar()?.ch.avatar !== key || !state) return;
+            if (!isEnabled() || key !== stateKey || curChar()?.ch.avatar !== key || !state) return;
             syncText();
             persist();
         }, TYPE_DEBOUNCE_MS);
@@ -1219,11 +1222,11 @@ export function init() {
 
     // 페르소나 디스크립션 직접 편집 → 현재 활성 페르소나 슬롯에 반영
     $(document).on('input', '#persona_description', () => {
-        if (pSyncing || !pState) return;
+        if (!isEnabled() || pSyncing || !pState) return;
         const key = pKey;
         clearTimeout(pTypeTimer);
         pTypeTimer = setTimeout(() => {
-            if (key !== pKey || !pState) return;
+            if (!isEnabled() || key !== pKey || !pState) return;
             syncPersonaText();
             persistPersona();
         }, TYPE_DEBOUNCE_MS);
@@ -1231,7 +1234,8 @@ export function init() {
 
     // 페르소나 선택 클릭 시 즉시 동기화
     $(document).on('click', '#user_avatar_block .avatar_container', () => {
-        setTimeout(syncPersonaIfNeeded, 50);
+        if (!isEnabled()) return;
+        setTimeout(() => { if (isEnabled()) syncPersonaIfNeeded(); }, 50);
     });
 
     // 페이지 이탈 전 대기 중인 저장을 즉시 전송
@@ -1239,6 +1243,7 @@ export function init() {
 
     // 카드 내보내기(Export): 항상 Original 디스크립션으로 내보내고 설정에 따라 Alter 메타데이터 처리 후 복원
     document.addEventListener('click', async (e) => {
+        if (!isEnabled()) return;
         const btn = e.target instanceof Element ? e.target.closest('.export_format') : null;
         if (!btn) return;
         const format = btn.getAttribute('data-format');
@@ -1324,6 +1329,7 @@ export function init() {
 
     // More... 드롭다운에서 Alter 프사 설정
     document.addEventListener('change', (e) => {
+        if (!isEnabled()) return;
         const sel = e.target;
         if (!sel || sel.id !== 'char-management-dropdown') return;
         const opt = sel.selectedOptions?.[0];
@@ -1337,7 +1343,7 @@ export function init() {
 
     // 캐릭터 변경 감지 / UI 유지 (백업 폴링)
     setInterval(() => {
-        if (document.hidden) return;
+        if (!isEnabled() || document.hidden) return;
         mountSettingsPanel();
         ensureMoreOption();
         syncPersonaIfNeeded();
@@ -1352,6 +1358,7 @@ export function init() {
     // 새 AI 메시지 수신 시 '변경 시점부터 적용' 스탬프 기록
     if (event_types?.MESSAGE_RECEIVED) {
         eventSource.on(event_types.MESSAGE_RECEIVED, (id) => {
+            if (!isEnabled()) return;
             syncStateIfNeeded();
             stampMessage(id, true);
         });
@@ -1360,10 +1367,12 @@ export function init() {
     if (event_types?.CHAT_CHANGED) {
         let chatChangeTimer = null;
         eventSource.on(event_types.CHAT_CHANGED, () => {
+            if (!isEnabled()) return;
             syncStateIfNeeded();
             applyPreviewAvatar();
             clearTimeout(chatChangeTimer);
             chatChangeTimer = setTimeout(() => {
+                if (!isEnabled()) return;
                 syncStateIfNeeded();
                 const chat = getContext().chat;
                 if (chat?.length === 1) stampMessage(0, false);
@@ -1374,13 +1383,17 @@ export function init() {
 
     for (const name of ['APP_READY', 'CHARACTER_EDITED']) {
         if (event_types?.[name]) {
-            eventSource.on(event_types[name], () => applyAvatars());
+            eventSource.on(event_types[name], () => {
+                if (!isEnabled()) return;
+                applyAvatars();
+            });
         }
     }
 
     for (const name of ['CHARACTER_MESSAGE_RENDERED', 'MESSAGE_SWIPED', 'MESSAGE_UPDATED', 'MESSAGE_EDITED']) {
         if (event_types?.[name]) {
             eventSource.on(event_types[name], (id) => {
+                if (!isEnabled()) return;
                 if (typeof id === 'number') {
                     if (isButterHolding(id)) return;
                     applyMessageAvatarById(id);
@@ -1395,6 +1408,7 @@ export function init() {
     const chatEl = document.getElementById('chat');
     if (chatEl) {
         new MutationObserver((mutations) => {
+            if (!isEnabled()) return;
             const addedMes = [];
             for (let i = 0; i < mutations.length; i++) {
                 const nodes = mutations[i].addedNodes;
@@ -1428,6 +1442,7 @@ export function init() {
     let cardFull = false;
     const cardRoots = new Set();
     const scheduleCardListAvatars = (muts) => {
+        if (!isEnabled()) return;
         if (muts) {
             for (const mu of muts) {
                 for (const n of mu.addedNodes) if (n.nodeType === 1) cardRoots.add(n);
@@ -1440,6 +1455,7 @@ export function init() {
         if (cardListRaf) return;
         cardListRaf = requestAnimationFrame(() => {
             cardListRaf = 0;
+            if (!isEnabled()) { cardFull = false; cardRoots.clear(); return; }
             const roots = cardFull ? null : [...cardRoots];
             cardFull = false;
             cardRoots.clear();
@@ -1460,6 +1476,7 @@ export function init() {
         let previewRetries = 0;
         let previewLastRetryTs = 0;
         previewObs = new MutationObserver(() => {
+            if (!isEnabled()) return;
             const now = performance.now();
             if (now - previewLoopGuard.ts < 1000) {
                 if (previewLoopGuard.count >= 5) {
@@ -1470,7 +1487,7 @@ export function init() {
                         previewTrailingTimer = setTimeout(() => {
                             previewTrailingTimer = null;
                             previewLoopGuard.count = 0;
-                            applyPreviewAvatar();
+                            if (isEnabled()) applyPreviewAvatar();
                         }, 300);
                     }
                     return;
@@ -1484,4 +1501,28 @@ export function init() {
         });
         previewObs.observe(previewEl, { attributes: true, attributeFilter: ['src'] });
     }
+
+    // 모듈 on/off 스위치 즉시 반영
+    document.addEventListener('pbj:toggle', (e) => {
+        if (e.detail?.key !== KEY) return;
+        if (e.detail.enabled) {
+            ensureMoreOption();
+            setHiRes(getSettings().hiResAvatar);
+            applyAvatars();
+            syncPersonaIfNeeded();
+        } else {
+            clearTimeout(typeTimer);
+            clearTimeout(pTypeTimer);
+            flushPendingPersists();
+            $('#alterdesc_wrap, #alterdesc_row, #alterdesc_persona_row, #alterdesc_set_avatar, .alterdesc-picker-overlay').remove();
+            setHiRes(false);
+            applyCardListAvatars();
+            applyPreviewAvatar();
+            applyChatAvatars();
+            state = null;
+            stateKey = null;
+            pState = null;
+            pKey = null;
+        }
+    });
 }

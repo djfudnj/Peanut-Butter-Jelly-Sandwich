@@ -244,6 +244,8 @@ function getSettings() {
     return s;
 }
 
+const isEnabled = () => !!getSettings().enabled;
+
 /* ---------- 헬퍼 ---------- */
 
 function withTimeout(promise, ms, label = 'request') {
@@ -353,7 +355,7 @@ let standingLastRetryTs = 0;
 
 function isStandingManaged() {
     const s = getSettings();
-    return Boolean(s.useExpressionsAvatar && s.exprToStanding && curChar());
+    return Boolean(isEnabled() && s.useExpressionsAvatar && s.exprToStanding && curChar());
 }
 
 function disconnectStandingObs() {
@@ -450,7 +452,7 @@ function hideStandingView() {
 function updateStandingView(explicitSrc = null) {
     const s = getSettings();
     const c = curChar();
-    if (!s.useExpressionsAvatar || !s.exprToStanding || !c) return hideStandingView();
+    if (!isEnabled() || !s.useExpressionsAvatar || !s.exprToStanding || !c) return hideStandingView();
 
     const src = (explicitSrc ? explicitSrc.split('?')[0] : null) || getLastExprAvatar(c.ch);
     if (!src) return hideStandingView();
@@ -665,7 +667,7 @@ async function refreshInlinePrompt(roll = false) {
     if (typeof ctx.setExtensionPrompt !== 'function') return;
     const clear = () => ctx.setExtensionPrompt(INLINE_PROMPT_ID, '', 1, 0, false, 0);
     const s = getSettings();
-    if (!s.adInlineEnabled) return clear();
+    if (!isEnabled() || !s.adInlineEnabled) return clear();
     const c = curChar();
     if (!c) return clear();
     try {
@@ -736,7 +738,7 @@ function renderInlineTagsInMes(mesEl) {
     if (!textEl) return;
     const idAttr = mesEl.getAttribute('mesid');
     const m = idAttr !== null ? getContext().chat?.[Number(idAttr)] : null;
-    const active = s.adInlineEnabled;
+    const active = isEnabled() && s.adInlineEnabled;
 
     let ic = null;
     const getIc = () => ic || (ic = makeInlineCtx());
@@ -783,7 +785,7 @@ function renderInlineTagsInMes(mesEl) {
 }
 
 function renderInlineTagsById(msgId) {
-    if (!getSettings().adInlineEnabled) return;
+    if (!isEnabled() || !getSettings().adInlineEnabled) return;
     const el = document.querySelector(`#chat .mes[mesid="${msgId}"]`);
     if (el) renderInlineTagsInMes(el);
 }
@@ -970,7 +972,7 @@ function insertInlineTagsIntoParagraphs(text, placements) {
 const inlineApiPending = new WeakSet();
 async function classifyInlineViaApi(msgId, deferApply = false) {
     const s = getSettings();
-    if (!s.adInlineEnabled || s.adInlineSource === 'ai') return;
+    if (!isEnabled() || !s.adInlineEnabled || s.adInlineSource === 'ai') return;
     const c = curChar();
     const ctx = getContext();
     const targetChat = ctx.chat;
@@ -1044,7 +1046,7 @@ async function classifyInlineViaApi(msgId, deferApply = false) {
 const adClassifyPending = new WeakSet();
 async function classifyAndStampIndependent(msgId, deferApply = false) {
     const s = getSettings();
-    if (!s.useExpressionsAvatar || (!s.exprToChat && !s.exprToStanding)) return;
+    if (!isEnabled() || !s.useExpressionsAvatar || (!s.exprToChat && !s.exprToStanding)) return;
     const c = curChar();
     const ctx = getContext();
     const targetChat = ctx.chat;
@@ -2481,7 +2483,7 @@ function bindPanel(wrap) {
 
     sync();
     syncCeControls();
-    refreshCeFolderAndFallback();
+    if (isEnabled()) refreshCeFolderAndFallback();
 }
 
 function mountSettingsPanel() {
@@ -2520,33 +2522,28 @@ let lastCharKey = null;
 
 export function init() {
     if (initialized) return;
-    const s = getSettings();
-    if (!s.enabled) return;
     initialized = true;
+    const s = getSettings();
 
     const holdingMsgIds = new Set();
 
     // Peanut 및 공통 아바타 적용기와 연동할 브릿지 등록
     registerButterBridge({
         getExprAvatarPath: (m) => {
+            if (!isEnabled()) return null;
             const st = getSettings();
             if (st.useExpressionsAvatar && st.exprToChat && m?.extra?.expr_avatar) {
                 return toZoomSafePath(m.extra.expr_avatar);
             }
             return null;
         },
-        isHolding: (msgId) => holdingMsgIds.has(msgId),
+        isHolding: (msgId) => isEnabled() && holdingMsgIds.has(msgId),
     });
 
     const ctx = getContext();
     const { eventSource, event_types } = ctx;
 
     mountSettingsPanel();
-    if (s.useExpressionsAvatar || s.exprToStanding) {
-        disableBuiltinExpressions();
-    }
-    applyChatAvatars();
-    updateStandingView();
 
     const syncCharIfNeeded = () => {
         const c = curChar();
@@ -2560,11 +2557,19 @@ export function init() {
         }
         return false;
     };
-    syncCharIfNeeded();
+
+    if (isEnabled()) {
+        if (s.useExpressionsAvatar || s.exprToStanding) {
+            disableBuiltinExpressions();
+        }
+        applyChatAvatars();
+        updateStandingView();
+        syncCharIfNeeded();
+    }
 
     // 캐릭터 변경 감지 백업 폴링
     setInterval(() => {
-        if (document.hidden) return;
+        if (!isEnabled() || document.hidden) return;
         mountSettingsPanel();
         if (syncCharIfNeeded()) {
             applyChatAvatars();
@@ -2575,6 +2580,7 @@ export function init() {
     // 새 AI 메시지 수신 시 감정·인라인 분류 + 완성본 즉시 표시(adPreReveal)
     if (event_types?.MESSAGE_RECEIVED) {
         eventSource.on(event_types.MESSAGE_RECEIVED, (id) => {
+            if (!isEnabled()) return;
             syncCharIfNeeded();
 
             const st = getSettings();
@@ -2624,8 +2630,10 @@ export function init() {
                     else if (typeof r.value === 'function') applies.push(r.value);
                 }
                 requestAnimationFrame(() => {
-                    for (const fn of applies) {
-                        try { fn(); } catch (e) { console.error('[PB&J Butter] apply error', e); }
+                    if (isEnabled()) {
+                        for (const fn of applies) {
+                            try { fn(); } catch (e) { console.error('[PB&J Butter] apply error', e); }
+                        }
                     }
                     if (shouldHold) {
                         requestAnimationFrame(releaseHold);
@@ -2639,6 +2647,7 @@ export function init() {
 
     // 생성 직전 인터셉터 (butterknife.js): 과거 [expr:...] 태그 제거 + 인라인 프롬프트 주입
     registerInterceptor(async (chat, _contextSize, _abort, type) => {
+        if (!isEnabled()) return;
         if (Array.isArray(chat)) {
             for (const msg of chat) {
                 if (typeof msg?.mes === 'string' && /\[expr:/i.test(msg.mes)) {
@@ -2659,12 +2668,14 @@ export function init() {
     if (event_types?.CHAT_CHANGED) {
         let chatChangeTimer = null;
         eventSource.on(event_types.CHAT_CHANGED, () => {
+            if (!isEnabled()) return;
             holdingMsgIds.clear();
             inlineLoadTried.clear();
             invalidateExprCache();
             syncCharIfNeeded();
             clearTimeout(chatChangeTimer);
             chatChangeTimer = setTimeout(() => {
+                if (!isEnabled()) return;
                 syncCharIfNeeded();
                 applyChatAvatars();
                 updateStandingView();
@@ -2678,6 +2689,7 @@ export function init() {
     for (const name of ['APP_READY', 'CHARACTER_EDITED']) {
         if (event_types?.[name]) {
             eventSource.on(event_types[name], () => {
+                if (!isEnabled()) return;
                 if (name === 'APP_READY' && (getSettings().useExpressionsAvatar || getSettings().exprToStanding)) {
                     disableBuiltinExpressions();
                 }
@@ -2692,13 +2704,14 @@ export function init() {
         if (standingRaf) return;
         standingRaf = requestAnimationFrame(() => {
             standingRaf = 0;
-            updateStandingView();
+            if (isEnabled()) updateStandingView();
         });
     };
 
     for (const name of ['CHARACTER_MESSAGE_RENDERED', 'MESSAGE_SWIPED', 'MESSAGE_UPDATED', 'MESSAGE_EDITED']) {
         if (event_types?.[name]) {
             eventSource.on(event_types[name], (id) => {
+                if (!isEnabled()) return;
                 if (typeof id === 'number') {
                     if (holdingMsgIds.has(id)) {
                         const el = document.querySelector(`#chat .mes[mesid="${id}"]`);
@@ -2720,6 +2733,7 @@ export function init() {
     const chatEl = document.getElementById('chat');
     if (chatEl) {
         new MutationObserver((mutations) => {
+            if (!isEnabled()) return;
             const addedMes = [];
             for (let i = 0; i < mutations.length; i++) {
                 const nodes = mutations[i].addedNodes;
@@ -2758,4 +2772,29 @@ export function init() {
             }
         }).observe(chatEl, { childList: true });
     }
+
+    // 모듈 on/off 스위치 즉시 반영
+    document.addEventListener('pbj:toggle', (e) => {
+        if (e.detail?.key !== KEY) return;
+        if (e.detail.enabled) {
+            const st = getSettings();
+            if (st.useExpressionsAvatar || st.exprToStanding) {
+                disableBuiltinExpressions();
+            }
+            lastCharKey = null;
+            syncCharIfNeeded();
+            applyChatAvatars();
+            updateStandingView();
+            if (st.adInlineEnabled) {
+                refreshInlinePrompt().then(renderAllInlineTags).catch((err) => console.error('[PB&J Butter] inline refresh failed', err));
+            }
+        } else {
+            holdingMsgIds.clear();
+            document.querySelectorAll('#chat .mes.ad-holding').forEach((el) => el.classList.remove('ad-holding'));
+            hideStandingView();
+            refreshInlinePrompt();
+            renderAllInlineTags();
+            applyChatAvatars();
+        }
+    });
 }
