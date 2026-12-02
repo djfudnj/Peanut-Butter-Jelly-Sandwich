@@ -47,19 +47,10 @@ const INLINE_SOURCES = ['ai', 'main', 'direct'];
 const INLINE_TAG_RE = /\[expr:\s*([^\]\n]{1,60}?)\s*\]/gi;
 const GENERATE_RAW_TIMEOUT_MS = 60000;
 
-const CE_DEFAULT_EXPRESSIONS = new Set([
-    'admiration', 'amusement', 'anger', 'annoyance', 'approval', 'caring', 'confusion', 'curiosity',
-    'desire', 'disappointment', 'disapproval', 'disgust', 'embarrassment', 'excitement', 'fear',
-    'gratitude', 'grief', 'joy', 'love', 'nervousness', 'optimism', 'pride', 'realization',
-    'relief', 'remorse', 'sadness', 'surprise', 'neutral',
-]);
-
 const DEFAULT_LLM_PROMPT = 'Select the single best-matching image label for the last message (character, expression, location, time of day, or scene). Output ONLY the exact label string from the list below with no explanation, quotes, or punctuation. Available labels: {{label1}}';
-const LEGACY_DEFAULT_INLINE_PROMPT = 'At the very end of every reply, on its own new line, add exactly one expression tag in the form [expr:LABEL], where LABEL is the single best-matching label for the character\'s emotion or the scene in that reply. Choose LABEL only from this list: {{label2}}. Never explain or mention the tag in the story.';
+const SINGLE_INLINE_PROMPT = 'At the very end of every reply, on its own new line, add exactly one expression tag in the form [expr:LABEL], where LABEL is the single best-matching label for the character\'s emotion or the scene in that reply. Choose LABEL only from this list: {{label2}}. Never explain or mention the tag in the story.';
 const DEFAULT_INLINE_PROMPT = 'When the character\'s emotion or the scene changes significantly, insert an expression tag on its own line in the form [expr:LABEL], naturally placed where the shift occurs or at the end (maximum 1-2 tags per reply, only when appropriate). Choose LABEL only from this list: {{label2}}. Never explain or mention the tag in the story.';
-const LEGACY_DEFAULT_INLINE_LLM_PROMPT = 'Select the single best-matching image label for the last message (character, expression, location, time of day, or scene). Output ONLY the exact label string from the list below with no explanation, quotes, or punctuation. Available labels: {{label2}}';
-const OLD_SECTION_LLM_PROMPT = 'The message below is divided into numbered sections ([Part 1], [Part 2], ...). For EACH section, choose the single best-matching image label for the character\'s emotion or scene in that section, or write NONE if no image fits or the emotion has not changed. You MUST output one line for every section in order, strictly formatted as:\n1: LABEL\n2: LABEL\n(Example:\n1: smile\n2: surprised\n3: NONE)\nOutput ONLY those numbered lines with no explanation. Available labels: {{label2}}';
-const PREV_DEFAULT_INLINE_LLM_PROMPT = 'The message below is divided into numbered sections ([Part 1], [Part 2], ...). For EACH section, choose the single best-matching image label for the character\'s emotion or scene in that section, or write NONE if no image fits or the emotion has not changed. The LAST section must ALWAYS be NONE (never place an image at the very end of the message). You MUST output one line for every section in order, strictly formatted as:\n1: LABEL\n2: LABEL\n(Example with 4 sections:\n1: smile\n2: surprised\n3: blush\n4: NONE)\nOutput ONLY those numbered lines with no explanation. Available labels: {{label2}}';
+const SINGLE_INLINE_LLM_PROMPT = 'Select the single best-matching image label for the last message (character, expression, location, time of day, or scene). Output ONLY the exact label string from the list below with no explanation, quotes, or punctuation. Available labels: {{label2}}';
 const DEFAULT_INLINE_LLM_PROMPT = 'The message below is divided into numbered sections ([Part 1], [Part 2], ...). For EACH section, choose the single best-matching image label for the character\'s emotion or scene in that section, or write NONE if no image fits or the emotion has not changed. You MUST output one line for every section in order, strictly formatted as:\n1: LABEL\n2: LABEL\n(Example with 4 sections:\n1: smile\n2: NONE\n3: blush\n4: surprised)\nOutput ONLY those numbered lines with no explanation. Available labels: {{label2}}';
 
 const DEFAULTS = {
@@ -76,7 +67,7 @@ const DEFAULTS = {
     adInlineEnabled: false,
     adInlinePrompts: [
         { name: 'Illustration Style', text: DEFAULT_INLINE_PROMPT },
-        { name: 'Single at End', text: LEGACY_DEFAULT_INLINE_PROMPT },
+        { name: 'Single at End', text: SINGLE_INLINE_PROMPT },
     ],
     adInlineActive: 0,
     adInlineDropLast: false,
@@ -89,14 +80,13 @@ const DEFAULTS = {
     adInlineDirectModel: 'gemini-2.5-flash',
     adInlineLlmPrompts: [
         { name: 'Illustration Style', text: DEFAULT_INLINE_LLM_PROMPT },
-        { name: 'Single at End', text: LEGACY_DEFAULT_INLINE_LLM_PROMPT },
+        { name: 'Single at End', text: SINGLE_INLINE_LLM_PROMPT },
     ],
     adInlineLlmActive: 0,
     adInlineFolders: {},
     adFallback: '#none',
     adFallbacks: {},
     adDisabledChars: {},
-    adFilterAvailable: true,
     adTranslate: false,
     adAllowMultiple: true,
     adReroll: false,
@@ -106,7 +96,7 @@ const DEFAULTS = {
 
 const BOOLEAN_SETTINGS = [
     'useExpressionsAvatar', 'exprToChat', 'exprToStanding',
-    'adInlineEnabled', 'adInlineDropLast', 'adFilterAvailable',
+    'adInlineEnabled', 'adInlineDropLast',
     'adTranslate', 'adAllowMultiple', 'adReroll', 'adPreReveal', 'adSkipSlash',
 ];
 const STRING_SETTINGS = ['adApi', 'adDirectProvider', 'adDirectModel', 'adFallback', 'adInlineDirectProvider', 'adInlineDirectModel'];
@@ -121,11 +111,11 @@ const PROMPT_SETS = {
 const BUILTIN_PROMPTS = {
     inline: [
         { name: 'Illustration Style', text: DEFAULT_INLINE_PROMPT },
-        { name: 'Single at End', text: LEGACY_DEFAULT_INLINE_PROMPT },
+        { name: 'Single at End', text: SINGLE_INLINE_PROMPT },
     ],
     inlineLlm: [
         { name: 'Illustration Style', text: DEFAULT_INLINE_LLM_PROMPT },
-        { name: 'Single at End', text: LEGACY_DEFAULT_INLINE_LLM_PROMPT },
+        { name: 'Single at End', text: SINGLE_INLINE_LLM_PROMPT },
     ],
 };
 
@@ -142,16 +132,11 @@ function isBuiltinPromptIndex(kind, i) {
 }
 
 function enforceBuiltinPrompts(s) {
-    for (const p of (s.adInlineLlmPrompts || [])) {
-        if (p && (p.text === PREV_DEFAULT_INLINE_LLM_PROMPT || p.text === OLD_SECTION_LLM_PROMPT)) {
-            p.text = DEFAULT_INLINE_LLM_PROMPT;
-        }
-    }
     for (const kind of Object.keys(BUILTIN_PROMPTS)) {
         const set = PROMPT_SETS[kind];
         const builtins = BUILTIN_PROMPTS[kind];
         const list = s[set.list];
-        const isBuiltinName = (n) => n === '알잘딱 (중간 1~2개)' || builtins.some(b => b.name === n);
+        const isBuiltinName = (n) => builtins.some(b => b.name === n);
         const shapeOk = builtins.every((b, i) => list[i]?.name === b.name);
         if (shapeOk) {
             builtins.forEach((b, i) => {
@@ -164,7 +149,7 @@ function enforceBuiltinPrompts(s) {
         const customs = list.filter(p => !isBuiltinName(p.name));
         let newActive = 0;
         if (cur) {
-            const bi = builtins.findIndex(b => b.name === cur.name || (cur.name === '알잘딱 (중간 1~2개)' && b.name === 'Illustration Style'));
+            const bi = builtins.findIndex(b => b.name === cur.name);
             if (bi >= 0) newActive = bi;
             else {
                 const ci = customs.indexOf(cur);
@@ -172,25 +157,23 @@ function enforceBuiltinPrompts(s) {
             }
         }
         const carry = (b) => {
-            const old = list.find(p => p.name === b.name || (b.name === 'Illustration Style' && p.name === '알잘딱 (중간 1~2개)'));
-            return { name: b.name, text: String(old?.text || '').trim() ? old.text : b.text };
+            const existing = list.find(p => p.name === b.name);
+            return { name: b.name, text: String(existing?.text || '').trim() ? existing.text : b.text };
         };
         s[set.list] = [...builtins.map(carry), ...customs];
         s[set.active] = newActive;
     }
 }
 
-function normalizePromptSet(s, set, legacyKey) {
+function normalizePromptSet(s, set) {
     if (!Array.isArray(s[set.list]) || !s[set.list].length) {
-        const legacy = (legacyKey && typeof s[legacyKey] === 'string' && s[legacyKey].trim()) ? s[legacyKey] : set.def;
-        s[set.list] = [{ name: '', text: legacy }];
+        s[set.list] = [{ name: '', text: set.def }];
     }
     s[set.list] = s[set.list]
         .filter(item => item && typeof item === 'object')
         .map(item => ({ name: typeof item.name === 'string' ? item.name : '', text: typeof item.text === 'string' ? item.text : '' }));
     if (!s[set.list].length) s[set.list] = [{ name: '', text: set.def }];
     if (!Number.isInteger(s[set.active]) || s[set.active] < 0 || s[set.active] >= s[set.list].length) s[set.active] = 0;
-    if (legacyKey) delete s[legacyKey];
 }
 
 function applyInlineWidth(s) {
@@ -207,13 +190,8 @@ function getSettings() {
     const s = pantry[KEY];
     if (s === normalizedSettingsRef) return s;
 
-    if (s.adApi === 'inline') {
-        s.adApi = '99';
-        s.adInlineEnabled = true;
-    }
-
-    normalizePromptSet(s, PROMPT_SETS.llm, 'adLlmPrompt');
-    normalizePromptSet(s, PROMPT_SETS.inline, 'adInlinePrompt');
+    normalizePromptSet(s, PROMPT_SETS.llm);
+    normalizePromptSet(s, PROMPT_SETS.inline);
     normalizePromptSet(s, PROMPT_SETS.inlineLlm);
     enforceBuiltinPrompts(s);
 
@@ -714,15 +692,10 @@ async function loadSpriteSets(ch) {
     return { sprites1, sprites2, own };
 }
 
-function buildInlineLabels(s, own, sprites1, sprites2) {
-    const avail1 = uniqueLabels(sprites1);
-    const avail2 = uniqueLabels(sprites2);
-    const withDefaults = (avail) => [...new Set([...CE_DEFAULT_EXPRESSIONS, ...avail])];
-    return {
-        avail2,
-        labels1: s.adFilterAvailable ? avail1 : withDefaults(avail1),
-        labels2: (own || s.adFilterAvailable) ? avail2 : withDefaults(avail2),
-    };
+function buildInlineLabels(sprites1, sprites2) {
+    const labels1 = uniqueLabels(sprites1);
+    const labels2 = uniqueLabels(sprites2);
+    return { avail2: labels2, labels1, labels2 };
 }
 
 function fillLabelVars(text, labels1, labels2) {
@@ -749,9 +722,9 @@ async function refreshInlinePrompt(roll = false) {
     const ch = getActiveSpeakingChar();
     if (!ch || isCharExprDisabled(ch)) return clear();
     try {
-        const { sprites1, sprites2, own } = await loadSpriteSets(ch);
+        const { sprites1, sprites2 } = await loadSpriteSets(ch);
         if (s.adInlineSource !== 'ai') return clear();
-        const { labels1, labels2, avail2 } = buildInlineLabels(s, own, sprites1, sprites2);
+        const { labels1, labels2, avail2 } = buildInlineLabels(sprites1, sprites2);
         if (!avail2.length) return clear();
         if (roll && !rollInlineChance(s)) return clear();
         const text = fillLabelVars(getActivePromptText('inline'), labels1, labels2);
@@ -1098,8 +1071,8 @@ async function classifyInlineViaApi(msgId, deferApply = false) {
 
     inlineApiPending.add(m);
     try {
-        const { sprites1, sprites2, own } = await loadSpriteSets(ch);
-        const { labels1, labels2, avail2 } = buildInlineLabels(s, own, sprites1, sprites2);
+        const { sprites1, sprites2 } = await loadSpriteSets(ch);
+        const { labels1, labels2, avail2 } = buildInlineLabels(sprites1, sprites2);
         if (!avail2.length) return;
 
         const text = plainMessageText(m);
@@ -1216,15 +1189,12 @@ async function classifyAndStampIndependent(msgId, deferApply = false) {
                 label = String(data?.classification?.[0]?.label || '').toLowerCase();
             }
         } else if (s.adApi === 'direct' || (s.adApi === '2' && typeof ctx.generateRaw === 'function')) {
-            const candidateLabels = s.adFilterAvailable
-                ? availableLabels
-                : [...new Set([...CE_DEFAULT_EXPRESSIONS, ...availableLabels])];
-            const labelsStr = formatLabels(candidateLabels);
+            const labelsStr = formatLabels(availableLabels);
             const sysPrompt = getActiveLlmPrompt().replace(/\{\{(?:label1|labels)\}\}/gi, () => labelsStr);
             const rawResp = s.adApi === 'direct'
                 ? String(await callDirectClassifierApi(sysPrompt, text) || '').toLowerCase()
                 : String(await withTimeout(ctx.generateRaw({ prompt: text, systemPrompt: sysPrompt }), GENERATE_RAW_TIMEOUT_MS, 'generateRaw(classify)') || '').toLowerCase();
-            const sorted = [...candidateLabels].sort((a, b) => b.length - a.length);
+            const sorted = [...availableLabels].sort((a, b) => b.length - a.length);
             label = sorted.find(lb => rawResp.includes(lb.toLowerCase())) || '';
         }
 
@@ -1851,8 +1821,14 @@ function disableBuiltinExpressions() {
 
 function syncApiVisibility(wrap) {
     const api = String(getSettings().adApi ?? '0');
+    const localNoteBtn = wrap.querySelector('#ad_ce_local_note_btn');
     const localNote = wrap.querySelector('#ad_ce_local_note');
-    if (localNote) localNote.hidden = api !== '0';
+    if (localNoteBtn) localNoteBtn.hidden = api !== '0';
+    if (localNote && api !== '0') {
+        localNote.hidden = true;
+        localNoteBtn?.setAttribute('aria-expanded', 'false');
+        localNoteBtn?.classList.remove('pbj-active');
+    }
     const directSub = wrap.querySelector('#ad_direct_api_sub');
     if (directSub) directSub.hidden = api !== 'direct';
     const promptEditor = wrap.querySelector('#ad_llm_prompt_editor');
@@ -2002,8 +1978,13 @@ function renderPromptTabs(wrap, kind, scrollToEnd = false) {
         const show = s[set.active] === 0;
         const row = wrap.querySelector('#ad_inline_droplast_row');
         const desc = wrap.querySelector('#ad_inline_droplast_desc');
+        const btn = wrap.querySelector('#ad_inline_droplast_info_btn');
         if (row) row.hidden = !show;
-        if (desc) desc.hidden = !show;
+        if (desc && !show) {
+            desc.hidden = true;
+            btn?.setAttribute('aria-expanded', 'false');
+            btn?.classList.remove('pbj-active');
+        }
     }
 
     requestAnimationFrame(() => restoreTabScroll(host.querySelector('.alterdesc-scroller'), prevScroll, scrollToEnd));
@@ -2052,7 +2033,6 @@ function syncCeControls() {
     const curFallback = getCharFallback(getPanelTargetChar());
     if ([...fbEl.options].some(o => o.value === curFallback)) fbEl.value = curFallback;
 
-    wrap.querySelector('#ad_ce_filter').checked = Boolean(s.adFilterAvailable);
     wrap.querySelector('#ad_ce_translate').checked = Boolean(s.adTranslate);
     wrap.querySelector('#ad_ce_multiple').checked = Boolean(s.adAllowMultiple);
     wrap.querySelector('#ad_ce_reroll').checked = Boolean(s.adReroll);
@@ -2082,11 +2062,17 @@ const BOXES_HTML = `
         <label class="pbj-opt-main" for="ad_use_expr">
           <span class="pbj-opt-title">PB&amp;J Character Expressions</span>
         </label>
-        <label class="pbj-switch" for="ad_use_expr">
-          <input type="checkbox" id="ad_use_expr"><span class="pbj-slider"></span>
-        </label>
+        <span class="pbj-head-btns">
+          <button type="button" class="pbj-reset pbj-edit-btn" id="ad_use_expr_info_btn"
+                  title="Show details" aria-label="Show details" aria-expanded="false">
+            <i class="fa-solid fa-circle-info"></i>
+          </button>
+          <label class="pbj-switch" for="ad_use_expr">
+            <input type="checkbox" id="ad_use_expr"><span class="pbj-slider"></span>
+          </label>
+        </span>
       </div>
-      <small class="pbj-desc">Replaces the built-in Character Expressions extension (its Classifier API is switched to [ None ]) with this extension’s classifier. Each time an AI message arrives, it classifies the emotion or scene and picks a matching image from the selected folder.</small>
+      <small class="pbj-desc" id="ad_use_expr_info" hidden>Replaces the built-in Character Expressions extension (its Classifier API is switched to [ None ]) with this extension’s classifier. Each time an AI message arrives, it classifies the emotion or scene and picks a matching image from the selected folder.</small>
 
       <div class="pbj-modes" id="ad_expr_sub" style="padding-left:0;">
         <div class="pbj-opt pbj-opt-row">
@@ -2181,6 +2167,10 @@ const BOXES_HTML = `
       <div class="pbj-field">
         <div class="pbj-field-head">
           <label class="pbj-field-name" for="ad_ce_api">Classifier API</label>
+          <button type="button" class="pbj-reset pbj-edit-btn" id="ad_ce_local_note_btn"
+                  title="Show details" aria-label="Show details" aria-expanded="false" hidden>
+            <i class="fa-solid fa-circle-info"></i>
+          </button>
         </div>
         <select id="ad_ce_api" class="text_pole">
           <option value="99">[ None ]</option>
@@ -2224,7 +2214,7 @@ const BOXES_HTML = `
             </button>
           </span>
         </div>
-        <small class="pbj-desc" id="ad_llm_prompt_info" hidden>The instruction sent to the LLM (Main API / Secondary API only) every time an AI message arrives. The LLM reads that message and answers with one image label from your folder, and the matching image becomes the avatar. You can keep several prompts and switch between them with the number tabs; only the selected one is used.</small>
+        <small class="pbj-desc" id="ad_llm_prompt_info" hidden>The instruction sent to the LLM (Main API / Secondary API only) every time an AI message arrives. The LLM reads that message and answers with one image label from your folder, and the matching image becomes the avatar. Only labels with images in the current folder are passed to <code>{{label1}}</code>. You can keep several prompts and switch between them with the number tabs; only the selected one is used.</small>
         <div id="ad_llm_tabs"></div>
         <textarea id="ad_llm_prompt" class="text_pole" rows="3"></textarea>
         <small class="pbj-desc pbj-bt-vars">Available variable: <code>{{label1}}</code></small>
@@ -2257,11 +2247,17 @@ const BOXES_HTML = `
         <label class="pbj-opt-main" for="ad_inline_enable">
           <span class="pbj-opt-title">Inline expression images</span>
         </label>
-        <label class="pbj-switch" for="ad_inline_enable">
-          <input type="checkbox" id="ad_inline_enable"><span class="pbj-slider"></span>
-        </label>
+        <span class="pbj-head-btns">
+          <button type="button" class="pbj-reset pbj-edit-btn" id="ad_inline_enable_info_btn"
+                  title="Show details" aria-label="Show details" aria-expanded="false">
+            <i class="fa-solid fa-circle-info"></i>
+          </button>
+          <label class="pbj-switch" for="ad_inline_enable">
+            <input type="checkbox" id="ad_inline_enable"><span class="pbj-slider"></span>
+          </label>
+        </span>
       </div>
-      <small class="pbj-desc">Shows an image from the folder below inside the message. Choose who picks the expression: the main AI (it writes a tag like [expr:joy] in its reply, no extra request) or a separate request to an API (one extra request per reply; the image is added at the end of the message).</small>
+      <small class="pbj-desc" id="ad_inline_enable_info" hidden>Shows an image from the folder below inside the message. Choose who picks the expression: the main AI (it writes a tag like [expr:joy] in its reply, no extra request) or a separate request to an API (one extra request per reply; the image is added at the end of the message).</small>
 
       <div class="pbj-modes" id="ad_inline_sub" style="padding-left:0;">
         <div class="pbj-field">
@@ -2278,8 +2274,12 @@ const BOXES_HTML = `
         <div class="pbj-field">
           <div class="pbj-field-head">
             <label class="pbj-field-name" for="ad_inline_chance">Image probability (%)</label>
+            <button type="button" class="pbj-reset pbj-edit-btn" id="ad_inline_chance_info_btn"
+                    title="Show details" aria-label="Show details" aria-expanded="false">
+              <i class="fa-solid fa-circle-info"></i>
+            </button>
           </div>
-          <small class="pbj-desc">Chance of using an inline image for each new reply. 100 = every reply, 0 = never. For “Sent with the prompt”, the instruction is only added to the prompt when the roll succeeds.</small>
+          <small class="pbj-desc" id="ad_inline_chance_info" hidden>Chance of using an inline image for each new reply. 100 = every reply, 0 = never. For “Sent with the prompt”, the instruction is only added to the prompt when the roll succeeds.</small>
           <input type="number" id="ad_inline_chance" class="text_pole" min="0" max="100" step="1" value="100">
         </div>
 
@@ -2347,9 +2347,15 @@ const BOXES_HTML = `
             <label class="pbj-opt-main" for="ad_inline_droplast">
               <span class="pbj-opt-title">Remove the last image</span>
             </label>
-            <label class="pbj-switch" for="ad_inline_droplast">
-              <input type="checkbox" id="ad_inline_droplast"><span class="pbj-slider"></span>
-            </label>
+            <span class="pbj-head-btns">
+              <button type="button" class="pbj-reset pbj-edit-btn" id="ad_inline_droplast_info_btn"
+                      title="Show details" aria-label="Show details" aria-expanded="false">
+                <i class="fa-solid fa-circle-info"></i>
+              </button>
+              <label class="pbj-switch" for="ad_inline_droplast">
+                <input type="checkbox" id="ad_inline_droplast"><span class="pbj-slider"></span>
+              </label>
+            </span>
           </div>
           <small class="pbj-desc" id="ad_inline_droplast_desc" hidden>When there are 2 or more images, removes the trailing image attached at the very bottom rather than inserted within the text.</small>
           <textarea id="ad_inline_llm_prompt" class="text_pole" rows="3"></textarea>
@@ -2391,14 +2397,6 @@ const BOXES_HTML = `
       <i class="fa-solid fa-sliders"></i>Expression Settings<i class="fa-solid fa-chevron-right pbj-chevron"></i>
     </legend>
     <small class="pbj-desc pbj-intro" id="ad_ce_adv_intro" style="margin-bottom:calc(var(--pbj-sp) * 2);">Note: These settings apply only to this extension’s emotion and scene classification.</small>
-
-    <div class="pbj-item">
-      <label class="pbj-opt" for="ad_ce_filter">
-        <span class="pbj-opt-title">Filter expressions for available sprites</span>
-        <span class="pbj-switch"><input type="checkbox" id="ad_ce_filter"><span class="pbj-slider"></span></span>
-      </label>
-      <small class="pbj-desc">With Main API / WebLLM, only expressions that exist in the current folder are passed to <code>{{label1}}</code>.</small>
-    </div>
 
     <div class="pbj-item">
       <label class="pbj-opt" for="ad_ce_translate">
@@ -2513,6 +2511,7 @@ function bindPanel(wrap) {
         applyChatAvatars();
         updateStandingView();
     });
+    bindReveal('ad_use_expr_info_btn', 'ad_use_expr_info');
 
     bindToggle('ad_expr_chat', 'exprToChat', () => applyChatAvatars());
     bindReveal('ad_expr_chat_info_btn', 'ad_expr_chat_info');
@@ -2634,6 +2633,7 @@ function bindPanel(wrap) {
     });
 
     // Classifier API
+    bindReveal('ad_ce_local_note_btn', 'ad_ce_local_note');
     byId('ad_ce_api').addEventListener('change', (e) => {
         getSettings().adApi = String(e.target.value);
         syncApiVisibility(wrap);
@@ -2688,6 +2688,9 @@ function bindPanel(wrap) {
         refreshInlinePrompt();
         renderAllInlineTags();
     });
+    bindReveal('ad_inline_enable_info_btn', 'ad_inline_enable_info');
+    bindReveal('ad_inline_chance_info_btn', 'ad_inline_chance_info');
+    bindReveal('ad_inline_droplast_info_btn', 'ad_inline_droplast_desc');
     bindReveal('ad_inline_prompt_info_btn', 'ad_inline_prompt_info');
     bindPromptSet('inline', 'ad_inline_reset', () => refreshInlinePrompt());
     byId('ad_inline_source').addEventListener('change', (e) => {
@@ -2750,7 +2753,6 @@ function bindPanel(wrap) {
     byId('ad_ce_fb_refresh').addEventListener('click', onRefresh);
 
     // ══ 박스 3: 감정표현 세부 설정 ══
-    bindToggle('ad_ce_filter', 'adFilterAvailable');
     bindToggle('ad_ce_translate', 'adTranslate');
     bindToggle('ad_ce_multiple', 'adAllowMultiple');
     bindToggle('ad_ce_reroll', 'adReroll');

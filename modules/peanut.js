@@ -1072,7 +1072,7 @@ const BOXES_HTML = `
           </label>
         </span>
       </div>
-      <small class="pbj-desc" id="pbj_pn_hires_avatar_info" hidden>Loads character and persona avatars as the original full-resolution image instead of a compressed thumbnail. Not needed if you already set <code>thumbnails.enabled: false</code> in the server's <code>config.yaml</code>.</small>
+      <small class="pbj-desc" id="pbj_pn_hires_avatar_info" hidden>Loads character and persona avatars as the original full-resolution image instead of a compressed thumbnail. Not needed if you already set <code>thumbnails.enabled: false</code> in the server's <code>config.yaml</code>. If you're comfortable editing <code>config.yaml</code>, using that option is recommended over enabling this toggle.</small>
     </div>
   </fieldset>
 
