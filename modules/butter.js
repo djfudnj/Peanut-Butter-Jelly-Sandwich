@@ -42,7 +42,6 @@ import {
 } from './pb-shared.js';
 
 const KEY = 'butter';
-const LEGACY_EXT_KEY = 'alter_descriptions';
 const INLINE_PROMPT_ID = 'alter_descriptions_inline';
 const INLINE_SOURCES = ['ai', 'main', 'direct'];
 const INLINE_TAG_RE = /\[expr:\s*([^\]\n]{1,60}?)\s*\]/gi;
@@ -198,24 +197,6 @@ function getSettings() {
     if (!pantry[KEY]) pantry[KEY] = {};
     const s = pantry[KEY];
     if (s === normalizedSettingsRef) return s;
-
-    // 구버전 단독 확장(alter_descriptions) 설정이 있으면 최초 1회 안전하게 이어받음
-    if (!s._migratedFromAD) {
-        const legacy = getContext().extensionSettings?.[LEGACY_EXT_KEY];
-        if (legacy && typeof legacy === 'object') {
-            for (const k of Object.keys(DEFAULTS)) {
-                if (s[k] === undefined && legacy[k] !== undefined) {
-                    s[k] = typeof legacy[k] === 'object' && legacy[k] !== null
-                        ? JSON.parse(JSON.stringify(legacy[k]))
-                        : legacy[k];
-                }
-            }
-            if (legacy.avatarMode === 'expressions' && s.useExpressionsAvatar === undefined) {
-                s.useExpressionsAvatar = true;
-            }
-        }
-        s._migratedFromAD = true;
-    }
 
     if (s.adApi === 'inline') {
         s.adApi = '99';
@@ -2050,8 +2031,10 @@ const DIRECT_PROVIDER_OPTIONS = `
 
 const BOXES_HTML = `
   <!-- 박스 1: 감정·장면 자동 이미지 -->
-  <fieldset class="pbj-box">
-    <legend><i class="fa-solid fa-face-smile"></i>PB&amp;J Character Expressions</legend>
+  <fieldset class="pbj-box pbj-collapsible">
+    <legend class="pbj-toggle" tabindex="0" role="button" aria-expanded="true">
+      <i class="fa-solid fa-face-smile"></i>PB&amp;J Character Expressions<i class="fa-solid fa-chevron-right pbj-chevron"></i>
+    </legend>
 
     <div class="pbj-item">
       <div class="pbj-opt pbj-opt-row">
@@ -2218,11 +2201,15 @@ const BOXES_HTML = `
       </div>
       <small class="pbj-desc">Only expressions that have an image in the current folder are shown.</small>
     </div>
+
+    <small class="pbj-desc pbj-hint">Click to expand: avatar &amp; standing expressions, image folder, classifier API, fallback.</small>
   </fieldset>
 
   <!-- 박스 2: 인라인 감정표현 -->
-  <fieldset class="pbj-box">
-    <legend><i class="fa-solid fa-comment-dots"></i>Inline Expression</legend>
+  <fieldset class="pbj-box pbj-collapsible">
+    <legend class="pbj-toggle" tabindex="0" role="button" aria-expanded="true">
+      <i class="fa-solid fa-comment-dots"></i>Inline Expression<i class="fa-solid fa-chevron-right pbj-chevron"></i>
+    </legend>
 
     <div class="pbj-item">
       <div class="pbj-opt pbj-opt-row">
@@ -2353,6 +2340,8 @@ const BOXES_HTML = `
     <div class="pbj-item">
       <button type="button" id="ad_inline_clear" class="pbj-bt-btn">Remove all inline images in this chat</button>
     </div>
+
+    <small class="pbj-desc pbj-hint">Click to expand: inline expression source, probability, width, folder, prompt.</small>
   </fieldset>
 
   <!-- 박스 3: 감정표현 세부 설정 (접이식 · 컴팩트) -->

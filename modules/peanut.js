@@ -55,21 +55,6 @@ function getSettings() {
     const s = pantry[KEY];
     if (s === normalizedRef) return s;
 
-    // 구버전 단독 확장(alter_descriptions) 설정이 있으면 최초 1회 안전하게 이어받음
-    if (!s._migratedFromAD) {
-        const legacy = getContext().extensionSettings?.[CARD_EXT_KEY];
-        if (legacy && typeof legacy === 'object') {
-            if (s.avatarMode === undefined && (legacy.avatarMode === 'all' || legacy.avatarMode === 'new')) s.avatarMode = legacy.avatarMode;
-            if (s.applyToCard === undefined && typeof legacy.applyToCard === 'boolean') s.applyToCard = legacy.applyToCard;
-            if (s.hiResAvatar === undefined && typeof legacy.hiResAvatar === 'boolean') s.hiResAvatar = legacy.hiResAvatar;
-            if (s.exportAlters === undefined && typeof legacy.exportAlters === 'boolean') s.exportAlters = legacy.exportAlters;
-            if (s.personaAlters === undefined && legacy.personaAlters && typeof legacy.personaAlters === 'object') {
-                s.personaAlters = JSON.parse(JSON.stringify(legacy.personaAlters));
-            }
-        }
-        s._migratedFromAD = true;
-    }
-
     if (s.avatarMode !== 'all' && s.avatarMode !== 'new') s.avatarMode = DEFAULTS.avatarMode;
     for (const k of ['applyToCard', 'hiResAvatar', 'exportAlters']) {
         if (typeof s[k] !== 'boolean') s[k] = DEFAULTS[k];

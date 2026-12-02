@@ -260,18 +260,6 @@ function formatTzPreview(tz) {
     }
 }
 
-// 예전 확장 설정은 토스트 설정이 아직 채워지기 전 딱 한 번만 가져온다
-// (settings.js 의 loadSettings() 가 먼저 { enabled: true } 를 넣어 두므로 gapNotice 키 존재 여부로 판별)
-function migrateOldSettings() {
-    const pantry = getAllSettings();
-    if (pantry[KEY]?.gapNotice !== undefined) return;
-    const old = ctx().extensionSettings?.[PROMPT_SLOT];
-    if (!old || typeof old !== 'object') return;
-    pantry[KEY] = { ...pantry[KEY], ...JSON.parse(JSON.stringify(old)) };
-    saveSettings();
-}
-
-
 /* ---------- 2. 메시지 시간 읽기 ---------- */
 
 // 슬래시 명령어로 만들어진 메시지 (/sendas, /comment, /sys 등)
@@ -1178,7 +1166,6 @@ export function init() {
     if (initialized) return;
     initialized = true;
 
-    migrateOldSettings();
     buildPanel();
     registerInterceptor(onGenerate); // 캐릭터별 토글을 새로고침 없이 즉시 반영하려면 인터셉터는 항상 등록
     const c = ctx();
