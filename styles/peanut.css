@@ -215,3 +215,39 @@
 #pbj-peanut-settings .pbj-radio-title {
     display: block;
 }
+
+/* ===== 그룹챗 멤버별 Alter 선택 ===== */
+.pbj-pn-group-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 8px;
+}
+.pbj-pn-group-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+.pbj-pn-group-avatar {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex: 0 0 auto;
+    border: 1px solid var(--SmartThemeBorderColor, #888);
+}
+.pbj-pn-group-name {
+    flex: 0 1 110px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.9em;
+    font-weight: 600;
+}
+.pbj-pn-group-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0 !important;
+}

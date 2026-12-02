@@ -379,7 +379,11 @@ function applyGroupMessageElementAvatar(mesEl, chat) {
     const ch = resolveMessageChar(m);
     if (!ch) return;
 
-    const targetPath = butterBridge?.getExprAvatarPath?.(m, ch) || null;
+    // 우선순위: Butter 감정표현 프사 > Peanut 얼터 프사 > 기본 아바타
+    let targetPath = butterBridge?.getExprAvatarPath?.(m, ch) || null;
+    if (!targetPath) {
+        targetPath = peanutBridge?.getAlterAvatarPath?.(m, ch) || null;
+    }
     const imgEl = mesEl.querySelector('.avatar img');
     if (imgEl) setImgAvatar(imgEl, targetPath, defaultAvatarUrl(ch), ch.avatar);
 }
