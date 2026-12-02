@@ -297,6 +297,40 @@ function persist(force = false) {
     return persistChain;
 }
 
+/* ---------- 편집 대상 캐릭터 (1:1 채팅 + 그룹챗 멤버 카드 편집 공통) ---------- */
+
+function editedChar() {
+    const c = curChar();
+    if (c) return c;
+    if (!isGroupChat()) return null;
+    const descEl = document.getElementById('description_textarea');
+    if (!descEl || descEl.offsetParent === null) return null;
+    const ctx = getContext();
+    const chars = Array.isArray(ctx.characters) ? ctx.characters : [];
+    if (!chars.length) return null;
+    const avatarVal = String(document.getElementById('avatar_url_pole')?.value || '').trim();
+    if (avatarVal) {
+        const id = chars.findIndex(ch => ch?.avatar === avatarVal);
+        if (id !== -1) return { ch: chars[id], id };
+    }
+    if (ctx.characterId !== undefined && ctx.characterId !== null) {
+        const ch = chars[ctx.characterId];
+        if (ch) return { ch, id: ctx.characterId };
+    }
+    return null;
+}
+
+function getActiveTabIndex() {
+    if (!state) return 0;
+    if (isGroupChat() && stateKey) {
+        const entry = getGroupAlterEntry(stateKey);
+        if (Number.isInteger(entry?.slot) && entry.slot >= 0 && entry.slot < state.slots.length) {
+            return entry.slot;
+        }
+    }
+    return state.active;
+}
+
 function slotName(i) {
     if (!state || i === 0) return 'Original';
     return (state.slots[i]?.name || '').trim() || `Alter ${i}`;
@@ -304,16 +338,19 @@ function slotName(i) {
 
 function syncText() {
     if (!state || !stateKey) return;
-    if (curChar()?.ch.avatar !== stateKey) return;
-    state.slots[state.active].text = $('#description_textarea').val() ?? '';
+    if (editedChar()?.ch.avatar !== stateKey) return;
+    const idx = getActiveTabIndex();
+    if (state.slots[idx]) {
+        state.slots[idx].text = $('#description_textarea').val() ?? '';
+    }
 }
 
-function setTextarea(text) {
+function setTextarea(text, triggerInput = true) {
     syncing = true;
     try {
         const $t = $('#description_textarea');
         $t.val(text);
-        $t.trigger('input');
+        if (triggerInput) $t.trigger('input');
     } finally {
         syncing = false;
     }
@@ -322,12 +359,20 @@ function setTextarea(text) {
 /* ---------- 캐릭터 Alter 액션 ---------- */
 
 function switchTo(n) {
-    if (!state || n === state.active) return;
+    if (!state || n < 0 || n >= state.slots.length) return;
+    const curIdx = getActiveTabIndex();
+    if (n === curIdx) return;
     syncText();
-    state.active = n;
-    setTextarea(state.slots[n].text);
+    if (isGroupChat() && stateKey) {
+        patchGroupAlterEntry(stateKey, { slot: n, text: null });
+        setTextarea(state.slots[n].text ?? '', false);
+    } else {
+        state.active = n;
+        setTextarea(state.slots[n].text ?? '', true);
+    }
     persist();
     render();
+    renderGroupAltersPanel();
     applyAvatars();
 }
 
@@ -335,29 +380,50 @@ function addAlter() {
     if (!state) return;
     syncText();
     state.slots.push({ name: '', text: state.slots[0].text ?? '', avatar: null });
-    state.active = state.slots.length - 1;
-    setTextarea(state.slots[state.active].text);
+    const nextIdx = state.slots.length - 1;
+    if (isGroupChat() && stateKey) {
+        patchGroupAlterEntry(stateKey, { slot: nextIdx, text: null });
+        setTextarea(state.slots[nextIdx].text ?? '', false);
+    } else {
+        state.active = nextIdx;
+        setTextarea(state.slots[nextIdx].text ?? '', true);
+    }
     persist();
     render(true);
+    renderGroupAltersPanel();
     applyAvatars();
 }
 
 function deleteActive() {
-    if (!state || state.active === 0) return;
-    if (!confirm(`"${slotName(state.active)}" 을(를) 삭제할까요?`)) return;
-    state.slots.splice(state.active, 1);
-    state.active = 0;
-    setTextarea(state.slots[0].text);
+    if (!state) return;
+    const curIdx = getActiveTabIndex();
+    if (curIdx === 0) return;
+    if (!confirm(`"${slotName(curIdx)}" 을(를) 삭제할까요?`)) return;
+    state.slots.splice(curIdx, 1);
+    if (curIdx < state.active) state.active--;
+    else if (curIdx === state.active) state.active = 0;
+    if (isGroupChat() && stateKey) {
+        patchGroupAlterEntry(stateKey, { slot: 0, text: null });
+        setTextarea(state.slots[0].text ?? '', false);
+    } else {
+        setTextarea(state.slots[0].text ?? '', true);
+    }
     persist();
     render();
+    renderGroupAltersPanel();
     applyAvatars();
 }
 
 function setAvatar(avatar) {
     if (!state) return;
-    state.slots[state.active].avatar = avatar;
+    const curIdx = getActiveTabIndex();
+    state.slots[curIdx].avatar = avatar;
+    if (isGroupChat() && stateKey) {
+        patchGroupAlterEntry(stateKey, { avatar: null });
+    }
     persist();
     render();
+    renderGroupAltersPanel();
     applyAvatars();
 }
 
@@ -372,15 +438,17 @@ function closePicker() {
     try { p?.complete(POPUP_RESULT.CANCELLED); } catch { /* 이미 닫힘 */ }
 }
 
-async function openPicker(isRefresh = false) {
+async function openPicker(isRefresh = false, groupOpts = null) {
     if (!isRefresh && pickerBusy) return;
-    const c = curChar();
-    if (!c || !state) return;
+    const isGroupTarget = Boolean(groupOpts?.ch);
+    const c = isGroupTarget ? null : editedChar();
+    const targetCh = isGroupTarget ? groupOpts.ch : c?.ch;
+    if (!targetCh || (!isGroupTarget && !state)) return;
 
     pickerBusy = true;
     let baseFolder, groups;
     try {
-        ({ baseFolder, groups } = await fetchAllSpriteGroups(c.ch));
+        ({ baseFolder, groups } = await fetchAllSpriteGroups(targetCh));
     } finally {
         pickerBusy = false;
     }
@@ -400,48 +468,61 @@ async function openPicker(isRefresh = false) {
         '  <div class="alterdesc-sections"></div>' +
         '</div>',
     );
-    $o.find('.alterdesc-picker-title').text(slotName(state.active) + ' · 프사 선택 (표정 스프라이트)');
+    $o.find('.alterdesc-picker-title').text(
+        isGroupTarget
+            ? `${targetCh.name} · 그룹챗 프사 선택 (표정 스프라이트)`
+            : slotName(getActiveTabIndex()) + ' · 프사 선택 (표정 스프라이트)',
+    );
 
     const $subInput = $o.find('.alterdesc-sub-input').attr('placeholder', `하위 폴더명 입력 (예: dress → ${baseFolder}/dress)`);
     const $subMsg = $o.find('.alterdesc-sub-msg');
     const $chips = $o.find('.alterdesc-sub-chips');
     const $sections = $o.find('.alterdesc-sections');
 
-    const savedSubs = Array.isArray(state.subfolders) ? state.subfolders : [];
-    for (const sub of savedSubs) {
-        const $chip = $('<span class="alterdesc-chip"></span>').text(`📁 ${sub}`);
-        const $x = $('<i class="fa-solid fa-xmark alterdesc-chip-del" title="목록에서 제거"></i>');
-        $x.on('click', () => {
-            state.subfolders = (state.subfolders || []).filter(s => s !== sub);
-            persist();
+    if (isGroupTarget) {
+        $o.find('.alterdesc-sub-bar, .alterdesc-sub-chips').remove();
+    } else {
+        const savedSubs = Array.isArray(state.subfolders) ? state.subfolders : [];
+        for (const sub of savedSubs) {
+            const $chip = $('<span class="alterdesc-chip"></span>').text(`📁 ${sub}`);
+            const $x = $('<i class="fa-solid fa-xmark alterdesc-chip-del" title="목록에서 제거"></i>');
+            $x.on('click', () => {
+                state.subfolders = (state.subfolders || []).filter(s => s !== sub);
+                persist();
+                openPicker(true);
+            });
+            $chip.append($x);
+            $chips.append($chip);
+        }
+
+        const addSubfolder = async () => {
+            const raw = trimSlashes(String($subInput.val() ?? '').trim());
+            if (!raw) return;
+            const target = raw.includes('/') ? raw : `${baseFolder}/${raw}`;
+            $subMsg.hide();
+            const found = await fetchFolderSprites(target);
+            if (!found.length) {
+                $subMsg.text(`"${target}" 폴더에서 이미지를 찾지 못했어요. 폴더 이름을 확인해주세요.`).show();
+                return;
+            }
+            state.subfolders = Array.isArray(state.subfolders) ? state.subfolders : [];
+            if (!state.subfolders.includes(raw)) {
+                state.subfolders.push(raw);
+                persist();
+            }
             openPicker(true);
+        };
+
+        $o.find('.alterdesc-sub-btn').on('click', addSubfolder);
+        $subInput.on('keydown', (ev) => {
+            if (ev.key === 'Enter') { ev.preventDefault(); addSubfolder(); }
         });
-        $chip.append($x);
-        $chips.append($chip);
     }
 
-    const addSubfolder = async () => {
-        const raw = trimSlashes(String($subInput.val() ?? '').trim());
-        if (!raw) return;
-        const target = raw.includes('/') ? raw : `${baseFolder}/${raw}`;
-        $subMsg.hide();
-        const found = await fetchFolderSprites(target);
-        if (!found.length) {
-            $subMsg.text(`"${target}" 폴더에서 이미지를 찾지 못했어요. 폴더 이름을 확인해주세요.`).show();
-            return;
-        }
-        state.subfolders = Array.isArray(state.subfolders) ? state.subfolders : [];
-        if (!state.subfolders.includes(raw)) {
-            state.subfolders.push(raw);
-            persist();
-        }
-        openPicker(true);
+    const handlePick = (val) => {
+        if (isGroupTarget) groupOpts.onPick?.(val);
+        else setAvatar(val);
     };
-
-    $o.find('.alterdesc-sub-btn').on('click', addSubfolder);
-    $subInput.on('keydown', (ev) => {
-        if (ev.key === 'Enter') { ev.preventDefault(); addSubfolder(); }
-    });
 
     const cell = (label, src, onPick) => {
         const $c = $('<div class="alterdesc-cell"><img loading="lazy"><span></span></div>');
@@ -452,12 +533,15 @@ async function openPicker(isRefresh = false) {
     };
 
     const $defaultGrid = $('<div class="alterdesc-grid"></div>');
-    $defaultGrid.append(cell('기본 (카드 아바타)', `/thumbnail?type=avatar&file=${encodeURIComponent(c.ch.avatar)}`, () => setAvatar(null)));
+    if (isGroupTarget && groupOpts.hasCustomAvatar) {
+        $defaultGrid.append(cell('슬롯/카드 설정 따르기', groupOpts.slotAvatarSrc || defaultAvatarUrl(targetCh), () => handlePick(undefined)));
+    }
+    $defaultGrid.append(cell('기본 (카드 아바타)', `/thumbnail?type=avatar&file=${encodeURIComponent(targetCh.avatar)}`, () => handlePick(isGroupTarget ? '' : null)));
 
     const rootGroup = groups.find(g => g.isRoot);
     if (rootGroup) {
         for (const s of rootGroup.sprites) {
-            $defaultGrid.append(cell(s.label, s.path, () => setAvatar({ label: s.label, path: s.path })));
+            $defaultGrid.append(cell(s.label, s.path, () => handlePick(isGroupTarget ? s.path : { label: s.label, path: s.path })));
         }
     }
     $sections.append($defaultGrid);
@@ -466,7 +550,7 @@ async function openPicker(isRefresh = false) {
         $sections.append($('<div class="alterdesc-section-title"></div>').text(`📁 ${g.folder}`));
         const $g = $('<div class="alterdesc-grid"></div>');
         for (const s of g.sprites) {
-            $g.append(cell(s.label, s.path, () => setAvatar({ label: s.label, path: s.path })));
+            $g.append(cell(s.label, s.path, () => handlePick(isGroupTarget ? s.path : { label: s.label, path: s.path })));
         }
         $sections.append($g);
     }
@@ -587,12 +671,13 @@ function renderTabBar({
 }
 
 function render(scrollToEnd = false) {
-    const c = curChar();
+    const c = editedChar();
     if (!c || !state) {
         $('#alterdesc_wrap, #alterdesc_row').remove();
         return;
     }
 
+    const activeIdx = getActiveTabIndex();
     renderTabBar({
         rowId: 'alterdesc_row',
         removeSelector: '#alterdesc_wrap, #alterdesc_row',
@@ -600,15 +685,16 @@ function render(scrollToEnd = false) {
         scrollerId: 'alterdesc_scroller',
         targetSelector: '#description_textarea',
         slots: state.slots,
-        active: state.active,
+        active: activeIdx,
         getSlotName: slotName,
         addTitle: 'Alter 디스크립션 추가 (원본 복사)',
         onSwitch: switchTo,
         onAdd: addAlter,
         onRename: (newName) => {
             if (newName !== null) {
-                state.slots[state.active].name = newName;
+                state.slots[getActiveTabIndex()].name = newName;
                 persist();
+                renderGroupAltersPanel();
             }
             render();
         },
@@ -747,10 +833,11 @@ function ensureMoreOption() {
     const $sel = $('#char-management-dropdown');
     if (!$sel.length) return;
     const has = $('#alterdesc_set_avatar').length > 0;
-    if (curChar() && !has) {
+    const hasTarget = Boolean(editedChar());
+    if (hasTarget && !has) {
         const $opt = $('<option id="alterdesc_set_avatar" value="alterdesc_set_avatar">Alter 프사 설정</option>');
         $sel.find('option').first().after($opt);
-    } else if (!curChar() && has) {
+    } else if (!hasTarget && has) {
         $('#alterdesc_set_avatar').remove();
     }
 }
@@ -881,37 +968,71 @@ function getGroupKey(groupId = getContext().groupId) {
     return groupId ? `group:${groupId}` : null;
 }
 
-function getGroupAlterIndex(charAvatar, groupId = getContext().groupId) {
+function getGroupAlterEntry(charAvatar, groupId = getContext().groupId) {
     const gk = getGroupKey(groupId);
     if (!gk || !charAvatar) return null;
-    const val = getSettings().groupAlters[gk]?.[charAvatar];
-    return Number.isInteger(val) && val >= 0 ? val : null;
+    const raw = getSettings().groupAlters[gk]?.[charAvatar];
+    if (Number.isInteger(raw) && raw >= 0) return { slot: raw };
+    if (raw && typeof raw === 'object') {
+        const out = {};
+        if (Number.isInteger(raw.slot) && raw.slot >= 0) out.slot = raw.slot;
+        if (typeof raw.text === 'string') out.text = raw.text;
+        if (typeof raw.avatar === 'string') out.avatar = raw.avatar;
+        return Object.keys(out).length ? out : null;
+    }
+    return null;
 }
 
-function setGroupAlterIndex(charAvatar, slotIndex, groupId = getContext().groupId) {
+function patchGroupAlterEntry(charAvatar, patch, groupId = getContext().groupId) {
     const gk = getGroupKey(groupId);
     if (!gk || !charAvatar) return;
+    const cur = getGroupAlterEntry(charAvatar, groupId) || {};
+    const next = { ...cur };
+    for (const [k, v] of Object.entries(patch)) {
+        if (v === undefined || v === null) delete next[k];
+        else next[k] = v;
+    }
     const map = getSettings().groupAlters;
-    if (slotIndex === null || slotIndex === undefined) {
+    if (!Object.keys(next).length) {
         if (map[gk]) {
             delete map[gk][charAvatar];
             if (!Object.keys(map[gk]).length) delete map[gk];
         }
     } else {
         if (!map[gk] || typeof map[gk] !== 'object') map[gk] = {};
-        map[gk][charAvatar] = slotIndex;
+        map[gk][charAvatar] = next;
     }
     saveSettings();
 }
 
 function getEffectiveGroupSlot(ch, groupId = getContext().groupId) {
     const data = readCharAlterData(ch);
-    if (!data || !Array.isArray(data.slots) || !data.slots.length) return null;
-    const rawOverride = getGroupAlterIndex(ch.avatar, groupId);
-    const hasOverride = rawOverride !== null && rawOverride < data.slots.length;
-    const cardActive = Number.isInteger(data.active) && data.active >= 0 && data.active < data.slots.length ? data.active : 0;
-    const index = hasOverride ? rawOverride : cardActive;
-    return { index, slot: data.slots[index], isOverride: hasOverride, cardActive, data };
+    const entry = getGroupAlterEntry(ch.avatar, groupId);
+    const hasSlots = Boolean(data && Array.isArray(data.slots) && data.slots.length);
+    const cardActive = hasSlots && Number.isInteger(data.active) && data.active >= 0 && data.active < data.slots.length
+        ? data.active
+        : 0;
+    const hasSlotOverride = hasSlots && Number.isInteger(entry?.slot) && entry.slot >= 0 && entry.slot < data.slots.length;
+    const index = hasSlotOverride ? entry.slot : cardActive;
+    const slot = hasSlots ? data.slots[index] : null;
+    const hasCustomText = typeof entry?.text === 'string';
+    const hasCustomAvatar = typeof entry?.avatar === 'string';
+    const slotAvatarPath = slot?.avatar?.path || null;
+    const avatarPath = hasCustomAvatar ? (entry.avatar || null) : slotAvatarPath;
+    const text = hasCustomText ? entry.text : (slot?.text ?? ch.description ?? '');
+    return {
+        index,
+        slot,
+        isSlotOverride: hasSlotOverride,
+        hasCustomText,
+        hasCustomAvatar,
+        hasDescOverride: hasCustomText || hasSlotOverride,
+        cardActive,
+        data: hasSlots ? data : null,
+        slotAvatarPath,
+        avatarPath,
+        text,
+    };
 }
 
 // 생성 직전(인터셉터)에 그룹 오버라이드가 지정된 멤버의 description 을 메모리에서만 임시 교체하고,
@@ -924,7 +1045,7 @@ function applyGroupDescOverrides() {
     const members = getGroupMembers();
     for (const ch of members) {
         const eff = getEffectiveGroupSlot(ch, groupId);
-        if (!eff || !eff.isOverride) continue;
+        if (!eff || !eff.hasDescOverride) continue;
         if (!activeGroupDescOverrides.has(ch.avatar)) {
             activeGroupDescOverrides.set(ch.avatar, {
                 ch,
@@ -932,9 +1053,8 @@ function applyGroupDescOverrides() {
                 origDataDesc: ch.data?.description,
             });
         }
-        const text = eff.slot?.text ?? '';
-        ch.description = text;
-        if (ch.data) ch.data.description = text;
+        ch.description = eff.text;
+        if (ch.data) ch.data.description = eff.text;
     }
 }
 
@@ -962,7 +1082,7 @@ function stampMessage(id, overwrite) {
     } else if (isGroupChat()) {
         const ch = resolveMessageChar(m);
         if (!ch) return;
-        p = getEffectiveGroupSlot(ch)?.slot?.avatar?.path || null;
+        p = getEffectiveGroupSlot(ch)?.avatarPath || null;
     } else {
         return;
     }
@@ -1071,13 +1191,19 @@ function applyCardListAvatars(roots = null) {
 }
 
 function syncStateIfNeeded() {
-    const c = curChar();
+    const c = editedChar();
     const key = c ? c.ch.avatar : null;
     if (key !== stateKey) {
         restoreGroupDescOverrides();
         if (stateKey) flushPendingPersists(stateKey);
         state = c ? loadState(c.ch) : null;
         stateKey = key;
+        if (state && isGroupChat()) {
+            const activeIdx = getActiveTabIndex();
+            if (activeIdx !== state.active) {
+                setTextarea(state.slots[activeIdx]?.text ?? '', false);
+            }
+        }
         render();
         return true;
     }
@@ -1088,13 +1214,15 @@ let previewObs = null;
 const previewLoopGuard = { count: 0, ts: 0 };
 
 function applyPreviewAvatar() {
-    const c = curChar();
+    const c = editedChar();
     if (!c || !state) return;
     const previewEl = document.getElementById('avatar_load_preview');
     if (!previewEl) return;
 
     const settings = getSettings();
-    const alterPath = toZoomSafePath(state.slots[state.active]?.avatar?.path);
+    const alterPath = isGroupChat()
+        ? toZoomSafePath(getEffectiveGroupSlot(c.ch)?.avatarPath)
+        : toZoomSafePath(state.slots[state.active]?.avatar?.path);
     const cardPath = (isEnabled() && settings.applyToCard) ? alterPath : null;
     const defaultSrc = defaultAvatarUrl(c.ch);
 
@@ -1106,11 +1234,10 @@ function applyAvatars({ includeCardList = true } = {}) {
     syncStateIfNeeded();
     if (includeCardList) applyCardListAvatars();
 
-    const c = curChar();
-    if (c && state) {
+    if (editedChar() && state) {
         applyPreviewAvatar();
-        applyChatAvatars();
-    } else if (isGroupChat()) {
+    }
+    if ((curChar() && state) || isGroupChat()) {
         applyChatAvatars();
     }
 }
@@ -1128,7 +1255,14 @@ const BOXES_HTML = `
     <legend><i class="fa-solid fa-user-pen"></i>Alter Avatar</legend>
 
     <div class="pbj-item">
-      <div class="pbj-head">Avatar scope</div>
+      <div class="pbj-head pbj-head-row">
+        <span>Avatar scope</span>
+        <button type="button" class="pbj-reset pbj-edit-btn" id="pbj_pn_avatar_info_btn"
+                title="How Alter avatars work" aria-label="How Alter avatars work" aria-expanded="false">
+          <i class="fa-solid fa-circle-info"></i>
+        </button>
+      </div>
+      <small class="pbj-desc" id="pbj_pn_avatar_info" hidden>Each Alter slot pairs a description with an avatar, so switching tabs updates both together. Priority: Butter expression &gt; Group avatar override &gt; Slot Alter avatar &gt; Default card avatar.</small>
       <label class="pbj-radio">
         <input type="radio" name="pbj_pn_avatar_mode" value="all">
         <span>
@@ -1242,6 +1376,8 @@ function bindPanel(wrap) {
         });
     }
 
+    bindReveal('pbj_pn_avatar_info_btn', 'pbj_pn_avatar_info');
+
     bindToggle('pbj_pn_apply_card', 'applyToCard', () => applyAvatars());
     bindReveal('pbj_pn_apply_card_info_btn', 'pbj_pn_apply_card_info');
 
@@ -1263,6 +1399,52 @@ function getGroupPanelSig() {
     if (!ctx.groupId) return '';
     const members = getGroupMembers();
     return `group:${ctx.groupId}|${members.map(m => `${m.avatar}:${m.data?.extensions?.[CARD_EXT_KEY] ? 1 : 0}`).join(',')}`;
+}
+
+async function openGroupDescEditor(ch, groupId) {
+    const eff = getEffectiveGroupSlot(ch, groupId);
+    const wrap = document.createElement('div');
+    wrap.className = 'pbj-pn-group-desc-popup';
+
+    const title = document.createElement('h3');
+    title.className = 'alterdesc-picker-title';
+    title.textContent = `${ch.name} · Group Description`;
+
+    const hint = document.createElement('small');
+    hint.className = 'pbj-desc';
+    hint.textContent = 'Overrides this member’s description only in this group chat. The 1:1 character card is not modified.';
+
+    const ta = document.createElement('textarea');
+    ta.className = 'text_pole pbj-pn-group-desc-ta';
+    ta.rows = 10;
+    ta.value = eff.text;
+
+    wrap.append(title, hint, ta);
+
+    const customButtons = [];
+    if (eff.hasCustomText) {
+        customButtons.push({
+            text: 'Reset to card',
+            result: POPUP_RESULT.CUSTOM1,
+            action: () => {},
+        });
+    }
+
+    const popup = new Popup(wrap, POPUP_TYPE.CONFIRM, '', {
+        okButton: 'Save',
+        cancelButton: 'Cancel',
+        wide: true,
+        large: true,
+        customButtons,
+    });
+    const res = await popup.show();
+    if (res === POPUP_RESULT.AFFIRMATIVE) {
+        patchGroupAlterEntry(ch.avatar, { text: ta.value }, groupId);
+        renderGroupAltersPanel();
+    } else if (res === POPUP_RESULT.CUSTOM1) {
+        patchGroupAlterEntry(ch.avatar, { text: null }, groupId);
+        renderGroupAltersPanel();
+    }
 }
 
 function renderGroupAltersPanel(wrap = document.getElementById(`pbj-${KEY}-settings`)) {
@@ -1289,31 +1471,42 @@ function renderGroupAltersPanel(wrap = document.getElementById(`pbj-${KEY}-setti
     const groupId = getContext().groupId;
     for (const ch of members) {
         const eff = getEffectiveGroupSlot(ch, groupId);
-        const data = eff?.data || null;
+        const data = eff.data;
         const row = document.createElement('div');
         row.className = 'pbj-pn-group-row';
+
+        const pickGroupAvatar = () => {
+            const curEff = getEffectiveGroupSlot(ch, groupId);
+            openPicker(false, {
+                ch,
+                hasCustomAvatar: curEff.hasCustomAvatar,
+                slotAvatarSrc: safeAvatarPath(curEff.slotAvatarPath) || defaultAvatarUrl(ch),
+                onPick: (avatarVal) => {
+                    patchGroupAlterEntry(ch.avatar, { avatar: avatarVal === undefined ? null : avatarVal }, groupId);
+                    renderGroupAltersPanel();
+                    applyChatAvatars();
+                },
+            });
+        };
 
         const img = document.createElement('img');
         img.className = 'pbj-pn-group-avatar';
         img.alt = ch.name;
+        img.title = 'Click to change group avatar';
         img.loading = 'lazy';
-        img.src = safeAvatarPath(eff?.slot?.avatar?.path) || defaultAvatarUrl(ch);
+        img.src = safeAvatarPath(eff.avatarPath) || defaultAvatarUrl(ch);
+        img.addEventListener('click', pickGroupAvatar);
 
         const name = document.createElement('span');
         name.className = 'pbj-pn-group-name';
         name.textContent = ch.name;
         name.title = ch.name;
 
-        const sel = document.createElement('select');
-        sel.className = 'text_pole pbj-pn-group-select';
+        let midEl;
+        if (data && data.slots.length > 1) {
+            const sel = document.createElement('select');
+            sel.className = 'text_pole pbj-pn-group-select';
 
-        if (!data || data.slots.length <= 1) {
-            const opt = document.createElement('option');
-            opt.value = '';
-            opt.textContent = data?.slots?.[0]?.avatar?.path ? 'Original (card avatar)' : 'Original (no alters)';
-            sel.append(opt);
-            sel.disabled = true;
-        } else {
             const cardActiveName = slotLabelOf(data, eff.cardActive);
             const followOpt = document.createElement('option');
             followOpt.value = '';
@@ -1327,18 +1520,46 @@ function renderGroupAltersPanel(wrap = document.getElementById(`pbj-${KEY}-setti
                 sel.append(opt);
             });
 
-            sel.value = eff.isOverride ? String(eff.index) : '';
+            sel.value = eff.isSlotOverride ? String(eff.index) : '';
             sel.addEventListener('change', () => {
                 const raw = sel.value;
                 const nextIdx = raw === '' ? null : Number(raw);
-                setGroupAlterIndex(ch.avatar, Number.isInteger(nextIdx) ? nextIdx : null, groupId);
-                const updated = getEffectiveGroupSlot(ch, groupId);
-                img.src = safeAvatarPath(updated?.slot?.avatar?.path) || defaultAvatarUrl(ch);
+                patchGroupAlterEntry(ch.avatar, { slot: Number.isInteger(nextIdx) ? nextIdx : null }, groupId);
+                renderGroupAltersPanel();
                 applyChatAvatars();
             });
+            midEl = sel;
+        } else {
+            const status = document.createElement('span');
+            status.className = 'pbj-pn-group-status';
+            if (eff.hasCustomText && eff.hasCustomAvatar) status.textContent = 'Custom desc & avatar';
+            else if (eff.hasCustomText) status.textContent = 'Custom description';
+            else if (eff.hasCustomAvatar) status.textContent = 'Custom avatar';
+            else status.textContent = 'Follow card (Original)';
+            midEl = status;
         }
 
-        row.append(img, name, sel);
+        const btns = document.createElement('span');
+        btns.className = 'pbj-head-btns';
+
+        const avBtn = document.createElement('button');
+        avBtn.type = 'button';
+        avBtn.className = 'pbj-reset pbj-edit-btn' + (eff.hasCustomAvatar ? ' pbj-active' : '');
+        avBtn.title = 'Change group avatar';
+        avBtn.setAttribute('aria-label', 'Change group avatar');
+        avBtn.innerHTML = '<i class="fa-solid fa-image"></i>';
+        avBtn.addEventListener('click', pickGroupAvatar);
+
+        const descBtn = document.createElement('button');
+        descBtn.type = 'button';
+        descBtn.className = 'pbj-reset pbj-edit-btn' + (eff.hasCustomText ? ' pbj-active' : '');
+        descBtn.title = 'Edit group description';
+        descBtn.setAttribute('aria-label', 'Edit group description');
+        descBtn.innerHTML = '<i class="fa-solid fa-pen"></i>';
+        descBtn.addEventListener('click', () => openGroupDescEditor(ch, groupId));
+
+        btns.append(avBtn, descBtn);
+        row.append(img, name, midEl, btns);
         listEl.append(row);
     }
 }
@@ -1390,7 +1611,7 @@ export function init() {
                     return toZoomSafePath(m.extra?.alter_avatar);
                 }
                 const eff = getEffectiveGroupSlot(ch);
-                return toZoomSafePath(eff?.slot?.avatar?.path);
+                return toZoomSafePath(eff?.avatarPath);
             }
             if (!state || stateKey !== ch.avatar) return null;
             return getSettings().avatarMode === 'new'
@@ -1399,10 +1620,13 @@ export function init() {
         },
         isHiResEnabled: () => isEnabled() && Boolean(getSettings().hiResAvatar),
         isStateStale: (avatar) => isEnabled() && !isGroupChat() && stateKey !== avatar,
-        getSubfoldersAndSlots: () => ({
-            subfolders: Array.isArray(state?.subfolders) ? state.subfolders : [],
-            slotNames: (state?.slots || []).map(sl => (sl.name || '').trim()).filter(Boolean),
-        }),
+        getSubfoldersAndSlots: (ch = null) => {
+            const src = (ch && (!state || stateKey !== ch.avatar)) ? readCharAlterData(ch) : state;
+            return {
+                subfolders: Array.isArray(src?.subfolders) ? src.subfolders : [],
+                slotNames: (src?.slots || []).map(sl => (sl.name || '').trim()).filter(Boolean),
+            };
+        },
         addSubfolder: (saveKey) => {
             if (!isEnabled() || !state || !saveKey) return;
             state.subfolders = Array.isArray(state.subfolders) ? state.subfolders : [];
@@ -1430,15 +1654,31 @@ export function init() {
     }
 
     // 디스크립션 직접 편집 → 현재 활성 슬롯에 반영
-    $(document).on('input', '#description_textarea', () => {
+    // 그룹챗에서 1:1 카드와 다른 Alter 슬롯을 편집 중일 때는 ST 기본 저장이 1:1 원본 description 을 덮어쓰지 않도록 차단
+    document.addEventListener('input', (e) => {
         if (!isEnabled() || syncing || !state) return;
+        const t = e.target;
+        if (!t || t.id !== 'description_textarea') return;
+        if (isGroupChat() && getActiveTabIndex() !== state.active) {
+            e.stopPropagation();
+        }
         const key = stateKey;
         clearTimeout(typeTimer);
         typeTimer = setTimeout(() => {
-            if (!isEnabled() || key !== stateKey || curChar()?.ch.avatar !== key || !state) return;
+            if (!isEnabled() || key !== stateKey || editedChar()?.ch.avatar !== key || !state) return;
             syncText();
             persist();
         }, TYPE_DEBOUNCE_MS);
+    }, true);
+
+    // 그룹챗에서 멤버 카드 열기/닫기 클릭 시 즉시 Alter 탭 바 동기화
+    $(document).on('click', '#rm_group_members .group_member, #rm_button_back', () => {
+        if (!isEnabled() || !isGroupChat()) return;
+        setTimeout(() => {
+            if (!isEnabled()) return;
+            ensureMoreOption();
+            if (syncStateIfNeeded()) applyAvatars({ includeCardList: false });
+        }, 100);
     });
 
     // 페르소나 디스크립션 직접 편집 → 현재 활성 페르소나 슬롯에 반영
@@ -1468,7 +1708,7 @@ export function init() {
         const btn = e.target instanceof Element ? e.target.closest('.export_format') : null;
         if (!btn) return;
         const format = btn.getAttribute('data-format');
-        const c = curChar();
+        const c = editedChar();
         if (!format || !c || !state) return;
 
         e.preventDefault();

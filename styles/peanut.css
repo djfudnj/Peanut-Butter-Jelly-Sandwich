@@ -236,9 +236,13 @@
     object-fit: cover;
     flex: 0 0 auto;
     border: 1px solid var(--SmartThemeBorderColor, #888);
+    cursor: pointer;
+}
+.pbj-pn-group-avatar:hover {
+    border-color: var(--SmartThemeQuoteColor, #4a9eff);
 }
 .pbj-pn-group-name {
-    flex: 0 1 110px;
+    flex: 0 1 95px;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -250,4 +254,25 @@
     flex: 1 1 auto;
     min-width: 0;
     margin: 0 !important;
+}
+.pbj-pn-group-status {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.85em;
+    opacity: 0.78;
+}
+.pbj-pn-group-desc-popup {
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.pbj-pn-group-desc-ta {
+    width: 100%;
+    min-height: 220px;
+    resize: vertical;
+    box-sizing: border-box;
 }

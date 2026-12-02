@@ -312,8 +312,8 @@ export function registerButterBridge(bridge) {
     butterBridge = bridge;
 }
 
-export function getPeanutSubfoldersAndSlots() {
-    return peanutBridge?.getSubfoldersAndSlots?.() || { subfolders: [], slotNames: [] };
+export function getPeanutSubfoldersAndSlots(ch = null) {
+    return peanutBridge?.getSubfoldersAndSlots?.(ch) || { subfolders: [], slotNames: [] };
 }
 
 export function addPeanutSubfolder(saveKey) {
@@ -460,7 +460,7 @@ export function applyChatAvatars(targetMesEls = null) {
 
 export async function fetchAllSpriteGroups(ch) {
     const { override, baseFolder, rootSprites } = await findBaseFolder(ch);
-    const { subfolders: savedSubs, slotNames } = getPeanutSubfoldersAndSlots();
+    const { subfolders: savedSubs, slotNames } = getPeanutSubfoldersAndSlots(ch);
     const subPaths = new Set();
 
     if (override && override.includes('/')) {
