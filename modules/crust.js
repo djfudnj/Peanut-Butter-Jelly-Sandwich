@@ -135,6 +135,8 @@ function syncInjectPrompt(id, entry) {
 
 /* ---------- 2. 편집 / 확인 팝업 ---------- */
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 async function confirmAction(title, message, okLabel = 'Delete') {
     const wrap = document.createElement('div');
     wrap.className = 'pbj-cr-popup';
@@ -181,6 +183,10 @@ async function openVarModal({ title, initialKey = '', initialVal = '' }) {
     const name = keyInput.value.trim();
     if (!name) {
         window.toastr?.warning('Variable name cannot be empty.', 'Crust');
+        return null;
+    }
+    if (FORBIDDEN_KEYS.has(name)) {
+        window.toastr?.warning(`"${name}" cannot be used as a variable name.`, 'Crust');
         return null;
     }
     return { key: name, value: valInput.value };
@@ -265,6 +271,10 @@ async function openInjectModal({ title, initialId = '', initial = {} }) {
     const id = idIn.value.trim();
     if (!id) {
         window.toastr?.warning('Injection ID cannot be empty.', 'Crust');
+        return null;
+    }
+    if (FORBIDDEN_KEYS.has(id)) {
+        window.toastr?.warning(`"${id}" cannot be used as an injection ID.`, 'Crust');
         return null;
     }
     return {

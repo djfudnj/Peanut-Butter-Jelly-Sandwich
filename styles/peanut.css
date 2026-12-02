@@ -120,27 +120,16 @@
     color: #e55;
 }
 
-/* ===== 프사 피커 모달 ===== */
-#alterdesc_picker {
-    position: fixed;
-    inset: 0;
-    z-index: 99999;
-    background: rgba(0, 0, 0, 0.6);
-    display: flex;
-    align-items: center;
-    justify-content: center;
+/* ===== 프사 피커 (ST 기본 팝업 안에 들어가는 내용) ===== */
+#alterdesc_picker.pbj-pn-popup {
+    text-align: left;
+    box-sizing: border-box;
 }
-.alterdesc-picker-box {
-    background: var(--SmartThemeBlurTintColor, #222);
-    color: var(--SmartThemeBodyColor, #eee);
-    border: 1px solid var(--SmartThemeBorderColor, #888);
-    border-radius: 10px;
-    padding: 12px;
-    width: min(560px, 92vw);
-    max-height: 80vh;
-    overflow-y: auto;
+.alterdesc-picker-title {
+    margin: 0 0 10px;
+    text-align: center;
+    font-weight: bold;
 }
-.alterdesc-picker-title { font-weight: bold; margin-bottom: 8px; }
 .alterdesc-sub-bar {
     display: flex;
     align-items: center;

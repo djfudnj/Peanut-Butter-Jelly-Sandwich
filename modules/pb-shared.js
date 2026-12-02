@@ -272,10 +272,15 @@ export async function findBaseFolder(ch) {
 export function bindWheelScroll($scroller) {
     $scroller.on('wheel', (e) => {
         const oe = e.originalEvent;
-        if (oe && Math.abs(oe.deltaY) > Math.abs(oe.deltaX)) {
-            $scroller[0].scrollLeft += oe.deltaY;
-            e.preventDefault();
-        }
+        const el = $scroller[0];
+        if (!oe || !el || Math.abs(oe.deltaY) <= Math.abs(oe.deltaX)) return;
+        const maxScroll = el.scrollWidth - el.clientWidth;
+        if (maxScroll <= 0) return;
+        const atStart = el.scrollLeft <= 0 && oe.deltaY < 0;
+        const atEnd = el.scrollLeft >= maxScroll - 1 && oe.deltaY > 0;
+        if (atStart || atEnd) return;
+        el.scrollLeft += oe.deltaY;
+        e.preventDefault();
     });
 }
 

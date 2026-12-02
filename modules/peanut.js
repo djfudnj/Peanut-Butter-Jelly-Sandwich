@@ -9,6 +9,7 @@
 
 import { getContext } from '../../../../extensions.js';
 import { user_avatar } from '../../../../personas.js';
+import { Popup, POPUP_TYPE, POPUP_RESULT } from '../../../../popup.js';
 import { getAllSettings, saveSettings } from './settings.js';
 import {
     applyChatAvatars,
@@ -356,25 +357,41 @@ function setAvatar(avatar) {
 
 /* ---------- 스프라이트 피커 모달 ---------- */
 
-async function openPicker() {
+let pickerPopup = null;
+let pickerBusy = false;
+
+function closePicker() {
+    const p = pickerPopup;
+    pickerPopup = null;
+    try { p?.complete(POPUP_RESULT.CANCELLED); } catch { /* 이미 닫힘 */ }
+}
+
+async function openPicker(isRefresh = false) {
+    if (!isRefresh && pickerBusy) return;
     const c = curChar();
     if (!c || !state) return;
 
-    const { baseFolder, groups } = await fetchAllSpriteGroups(c.ch);
+    pickerBusy = true;
+    let baseFolder, groups;
+    try {
+        ({ baseFolder, groups } = await fetchAllSpriteGroups(c.ch));
+    } finally {
+        pickerBusy = false;
+    }
 
-    $('#alterdesc_picker').remove();
+    // 이미 열려 있으면 팝업은 그대로 두고 안쪽 내용만 갈아끼움 (깜빡임/스크롤 초기화 방지)
+    const $existing = pickerPopup ? $('#alterdesc_picker') : $();
+    if (pickerPopup && !$existing.length) closePicker();
     const $o = $(
-        '<div id="alterdesc_picker">' +
-        '  <div class="alterdesc-picker-box">' +
-        '    <div class="alterdesc-picker-title"></div>' +
-        '    <div class="alterdesc-sub-bar">' +
-        '      <input type="text" class="text_pole alterdesc-sub-input">' +
-        '      <button type="button" class="alterdesc-sub-btn">하위 폴더 추가</button>' +
-        '    </div>' +
-        '    <div class="alterdesc-sub-msg" style="display:none"></div>' +
-        '    <div class="alterdesc-sub-chips"></div>' +
-        '    <div class="alterdesc-sections"></div>' +
+        '<div id="alterdesc_picker" class="pbj-pn-popup">' +
+        '  <h3 class="alterdesc-picker-title"></h3>' +
+        '  <div class="alterdesc-sub-bar">' +
+        '    <input type="text" class="text_pole alterdesc-sub-input">' +
+        '    <button type="button" class="alterdesc-sub-btn">하위 폴더 추가</button>' +
         '  </div>' +
+        '  <div class="alterdesc-sub-msg" style="display:none"></div>' +
+        '  <div class="alterdesc-sub-chips"></div>' +
+        '  <div class="alterdesc-sections"></div>' +
         '</div>',
     );
     $o.find('.alterdesc-picker-title').text(slotName(state.active) + ' · 프사 선택 (표정 스프라이트)');
@@ -391,7 +408,7 @@ async function openPicker() {
         $x.on('click', () => {
             state.subfolders = (state.subfolders || []).filter(s => s !== sub);
             persist();
-            openPicker();
+            openPicker(true);
         });
         $chip.append($x);
         $chips.append($chip);
@@ -412,7 +429,7 @@ async function openPicker() {
             state.subfolders.push(raw);
             persist();
         }
-        openPicker();
+        openPicker(true);
     };
 
     $o.find('.alterdesc-sub-btn').on('click', addSubfolder);
@@ -424,7 +441,7 @@ async function openPicker() {
         const $c = $('<div class="alterdesc-cell"><img loading="lazy"><span></span></div>');
         $c.find('img').attr('src', src);
         $c.find('span').text(label);
-        $c.on('click', () => { onPick(); $o.remove(); });
+        $c.on('click', () => { onPick(); closePicker(); });
         return $c;
     };
 
@@ -449,13 +466,25 @@ async function openPicker() {
     }
 
     if (!groups.length) {
-        $o.find('.alterdesc-picker-box').append(
+        $o.append(
             $('<div class="alterdesc-picker-empty"></div>').text('스프라이트를 찾지 못했어요. 캐릭터 스프라이트 폴더에 이미지를 넣거나 위에서 하위 폴더명을 추가해주세요.'),
         );
     }
 
-    $o.on('click', (e) => { if (e.target === $o[0]) $o.remove(); });
-    $('body').append($o);
+    if ($existing.length) {
+        $existing.empty().append($o.children());
+        return;
+    }
+
+    // 젤리와 동일한 ST 기본 팝업 사용 (모바일에서 상단 input 자동 포커스로 화면이 밀리지 않게 처리)
+    pickerPopup = new Popup($o[0], POPUP_TYPE.TEXT, '', { okButton: '닫기', allowVerticalScrolling: true });
+    const thisPopup = pickerPopup;
+    requestAnimationFrame(() => {
+        if (document.activeElement === $subInput[0]) $subInput[0].blur();
+    });
+    thisPopup.show().finally(() => {
+        if (pickerPopup === thisPopup) pickerPopup = null;
+    });
 }
 
 /* ---------- 탭 바 UI ---------- */
@@ -1499,6 +1528,7 @@ export function init() {
             clearTimeout(typeTimer);
             clearTimeout(pTypeTimer);
             flushPendingPersists();
+            closePicker();
             $('#alterdesc_wrap, #alterdesc_row, #alterdesc_persona_row, #alterdesc_set_avatar, .alterdesc-picker-overlay').remove();
             setHiRes(false);
             applyCardListAvatars();

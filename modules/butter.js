@@ -101,12 +101,13 @@ const DEFAULTS = {
     adAllowMultiple: true,
     adReroll: false,
     adPreReveal: true,
+    adSkipSlash: false,
 };
 
 const BOOLEAN_SETTINGS = [
     'useExpressionsAvatar', 'exprToChat', 'exprToStanding',
     'adInlineEnabled', 'adInlineDropLast', 'adFilterAvailable',
-    'adTranslate', 'adAllowMultiple', 'adReroll', 'adPreReveal',
+    'adTranslate', 'adAllowMultiple', 'adReroll', 'adPreReveal', 'adSkipSlash',
 ];
 const STRING_SETTINGS = ['adApi', 'adDirectProvider', 'adDirectModel', 'adFallback', 'adInlineDirectProvider', 'adInlineDirectModel'];
 const MAP_SETTINGS = ['adFolders', 'adInlineFolders', 'adFallbacks', 'adDisabledChars'];
@@ -127,6 +128,14 @@ const BUILTIN_PROMPTS = {
         { name: 'Single at End', text: LEGACY_DEFAULT_INLINE_LLM_PROMPT },
     ],
 };
+
+// 슬래시 명령어로 만들어진 메시지 (/sendas, /comment, /sys 등) 판별. 유저 메시지는 제외
+// (extra.model 이 'slash command' 이거나 extra.type 이 'comment')
+const SLASH_MODEL = 'slash command';
+function isSlashMade(msg) {
+    return Boolean(msg) && !msg.is_user && Boolean(msg.extra)
+        && (msg.extra.model === SLASH_MODEL || msg.extra.type === 'comment');
+}
 
 function isBuiltinPromptIndex(kind, i) {
     return Boolean(BUILTIN_PROMPTS[kind]) && i >= 0 && i < BUILTIN_PROMPTS[kind].length;
@@ -356,12 +365,12 @@ function getLastExprAvatar(ch = null) {
         if (c.idx < 0) return null;
         const m = chat[c.idx];
         const v = m?.extra?.expr_avatar;
-        if (v) return v.split('?')[0];
+        if (typeof v === 'string' && v) return v.split('?')[0];
     }
     let found = -1;
     for (let i = chat.length - 1; i >= 0; i--) {
         const m = chat[i];
-        if (!m?.extra?.expr_avatar) continue;
+        if (typeof m?.extra?.expr_avatar !== 'string' || !m.extra.expr_avatar) continue;
         if (groupMode) {
             const speaker = resolveMessageChar(m);
             if (speaker && !isCharExprDisabled(speaker)) { found = i; break; }
@@ -753,22 +762,40 @@ async function refreshInlinePrompt(roll = false) {
     }
 }
 
+function buildInlineLabelMap(sprites) {
+    const byLabel = new Map();
+    for (const sp of sprites) {
+        const key = String(sp.label || '').toLowerCase();
+        let list = byLabel.get(key);
+        if (!list) {
+            list = [];
+            byLabel.set(key, list);
+        }
+        list.push(sp);
+    }
+    return byLabel;
+}
+
 function makeInlineCtx(ch = null) {
     const target = ch || getPanelTargetChar();
+    const sprites = getInlineSpritesSync(target);
     return {
         ch: target,
         own: getInlineFolderOverride(target),
-        sprites: getInlineSpritesSync(target),
+        sprites,
+        byLabel: buildInlineLabelMap(sprites),
         multi: getSettings().adAllowMultiple,
     };
 }
 
 function resolveInlineSrc(label, m, ic) {
     const lower = label.toLowerCase();
-    const { own, sprites, multi } = ic;
-    if (!own && m?.extra?.expr_avatar && String(m.extra.expr_label || '').toLowerCase() === lower) return m.extra.expr_avatar;
-    const matched = sprites.filter(x => String(x.label || '').toLowerCase() === lower);
-    if (!matched.length) return null;
+    const { own, byLabel, multi } = ic;
+    if (!own && m?.extra?.expr_avatar && String(m.extra.expr_label || '').toLowerCase() === lower) {
+        return toZoomSafePath(m.extra.expr_avatar);
+    }
+    const matched = byLabel.get(lower);
+    if (!matched?.length) return null;
     let sp = matched[0];
     if (own && matched.length > 1 && multi) {
         const seed = `${m?.send_date ?? ''}|${lower}`;
@@ -807,7 +834,7 @@ function appendApiLabelImage(textEl, m, ic) {
     textEl.append(img);
 }
 
-function renderInlineTagsInMes(mesEl) {
+function renderInlineTagsInMes(mesEl, icCache = null) {
     const s = getSettings();
     const textEl = mesEl?.querySelector?.('.mes_text');
     if (!textEl) return;
@@ -817,7 +844,19 @@ function renderInlineTagsInMes(mesEl) {
     const active = isEnabled() && s.adInlineEnabled && Boolean(ch) && !isCharExprDisabled(ch);
 
     let ic = null;
-    const getIc = () => ic || (ic = makeInlineCtx(ch));
+    const getIc = () => {
+        if (ic) return ic;
+        if (icCache && ch) {
+            const key = ch.avatar || ch.name || '';
+            ic = icCache.get(key);
+            if (!ic) {
+                ic = makeInlineCtx(ch);
+                icCache.set(key, ic);
+            }
+            return ic;
+        }
+        return (ic = makeInlineCtx(ch));
+    };
 
     for (const img of textEl.querySelectorAll('img.ad-inline-img')) {
         const src = active ? resolveInlineSrc(img.dataset.adLabel || '', m, getIc()) : null;
@@ -867,7 +906,8 @@ function renderInlineTagsById(msgId) {
 }
 
 function renderAllInlineTags() {
-    document.querySelectorAll('#chat .mes').forEach(renderInlineTagsInMes);
+    const icCache = new Map();
+    document.querySelectorAll('#chat .mes').forEach((el) => renderInlineTagsInMes(el, icCache));
 }
 
 function stripInlineTags(text) {
@@ -2017,6 +2057,7 @@ function syncCeControls() {
     wrap.querySelector('#ad_ce_multiple').checked = Boolean(s.adAllowMultiple);
     wrap.querySelector('#ad_ce_reroll').checked = Boolean(s.adReroll);
     wrap.querySelector('#ad_ce_prereveal').checked = Boolean(s.adPreReveal);
+    wrap.querySelector('#ad_ce_skipslash').checked = Boolean(s.adSkipSlash);
 }
 
 /* ---------- 설정 패널 UI (#pbj-panel-butter) ---------- */
@@ -2391,7 +2432,15 @@ const BOXES_HTML = `
       <small class="pbj-desc">When streaming is off, holds the message appearance until emotion &amp; inline images are fully loaded, showing the finished message with low flicker.</small>
     </div>
 
-    <small class="pbj-desc pbj-hint">Click to expand: expression filter, English translation, multiple sprites, re-roll, instant reveal.</small>
+    <div class="pbj-item">
+      <label class="pbj-opt" for="ad_ce_skipslash">
+        <span class="pbj-opt-title">Skip slash-command messages</span>
+        <span class="pbj-switch"><input type="checkbox" id="ad_ce_skipslash"><span class="pbj-slider"></span></span>
+      </label>
+      <small class="pbj-desc">Newly created messages from slash commands (/sendas, /comment, /sys, etc.) are not sent for emotion or inline classification. Existing messages are not affected.</small>
+    </div>
+
+    <small class="pbj-desc pbj-hint">Click to expand: expression filter, English translation, multiple sprites, re-roll, instant reveal, skip slash-command messages.</small>
   </fieldset>
 `;
 
@@ -2706,6 +2755,7 @@ function bindPanel(wrap) {
     bindToggle('ad_ce_multiple', 'adAllowMultiple');
     bindToggle('ad_ce_reroll', 'adReroll');
     bindToggle('ad_ce_prereveal', 'adPreReveal');
+    bindToggle('ad_ce_skipslash', 'adSkipSlash');
 
     sync();
     syncCeControls();
@@ -2813,6 +2863,7 @@ export function init() {
             const st = getSettings();
             const targetChat = getContext().chat;
             const targetMsg = targetChat?.[id];
+            if (st.adSkipSlash && isSlashMade(targetMsg)) return;
             const targetChar = resolveMessageChar(targetMsg);
             const isTargetChar = Boolean(targetChar && !isCharExprDisabled(targetChar));
 
